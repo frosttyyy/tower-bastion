@@ -82,3 +82,27 @@ test("invalid duplicate wave start is rejected without changing state", () => {
   assert.equal(result.accepted, false);
   assert.deepEqual(simulation.getSnapshot(), before);
 });
+
+test("a wave completes after all scheduled enemies leak, awarding the round bonus", () => {
+  const simulation = createSimulation();
+  simulation.dispatch({ type: "start-wave" });
+
+  const result = simulation.advance(2500);
+
+  assert.equal(result.snapshot.waveActive, false);
+  assert.equal(result.snapshot.round, 2);
+  assert.equal(result.snapshot.lives, 144);
+  assert.equal(result.snapshot.cash, 805);
+  assert.ok(result.events.some((event) => event.type === "wave-completed"));
+});
+
+test("snapshots do not expose mutable internal enemy objects", () => {
+  const simulation = createSimulation();
+  simulation.dispatch({ type: "start-wave" });
+  simulation.advance(30);
+  const snapshot = simulation.getSnapshot();
+
+  snapshot.enemies[0].hp = -999;
+
+  assert.notEqual(simulation.getSnapshot().enemies[0].hp, -999);
+});
