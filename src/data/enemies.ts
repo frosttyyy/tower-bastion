@@ -1,4 +1,4 @@
-import { EnemyDefinition, EnemyType, RoundDefinition, WaveEnemyGroup } from '../types/game.ts';
+import type { EnemyDefinition, EnemyType, RoundDefinition, WaveEnemyGroup } from '../types/game.ts';
 
 export const ENEMY_ARCHETYPES: Record<EnemyType, EnemyDefinition> = {
   runner: {
