@@ -1,0 +1,47 @@
+name: Import alpha source into main
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/import-alpha-source.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  extract-alpha:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract the clean alpha archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin alpha
+          mkdir -p /tmp/tower-bastion-alpha
+          git show origin/alpha:tower-bastion-alpha-source.zip > /tmp/tower-bastion-alpha/source.zip
+          unzip -q /tmp/tower-bastion-alpha/source.zip -d /tmp/tower-bastion-alpha/extracted
+
+          echo "Archive inventory:"
+          find /tmp/tower-bastion-alpha/extracted -maxdepth 3 -type f -printf '%P\n' | sort
+
+          # Overlay the archived project files without deleting the v0.1 planning docs.
+          cp -a /tmp/tower-bastion-alpha/extracted/. .
+
+          # Never import generated dependencies or build output from an archive.
+          find . -type d \( -name node_modules -o -name dist -o -name .git \) -prune -print
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No source changes to import."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Import alpha source for v0.1 audit"
+          git push origin HEAD:main
