@@ -1,4 +1,4 @@
-import { Difficulty, DifficultyConfig, MapDefinition } from '../types/game';
+import { Difficulty, DifficultyConfig, MapDefinition } from '../types/game.ts';
 
 export const DIFFICULTIES: Record<Difficulty, DifficultyConfig> = {
   easy: {
