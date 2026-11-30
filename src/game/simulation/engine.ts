@@ -154,6 +154,7 @@ export interface SimulationConfig {
   readonly startingCash: number;
   readonly startingLives: number;
   readonly seed: number;
+  readonly startingRound?: number;
 }
 
 export interface CommandResult {
@@ -212,6 +213,10 @@ export class GameSimulation {
     this.paths = config.map.lanes.map((lane) => compilePath(lane.waypoints));
     this.cash = config.startingCash;
     this.lives = config.startingLives;
+    if (config.startingRound !== undefined && (!Number.isSafeInteger(config.startingRound) || config.startingRound < 1)) {
+      throw new RangeError("startingRound must be a positive integer");
+    }
+    this.round = config.startingRound ?? 1;
   }
 
   dispatch(command: SimulationCommand): CommandResult {
