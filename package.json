@@ -13,7 +13,8 @@
     "lint": "tsc --noEmit",
     "test": "node --test tests/simulation/engine.test.mjs",
     "check": "npm run lint && npm test && npm run build && npm run smoke",
-    "smoke": "node scripts/smoke-test.mjs"
+    "smoke": "node scripts/smoke-test.mjs",
+    "balance": "node scripts/balance-runner.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
