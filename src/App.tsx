@@ -461,6 +461,7 @@ export default function App() {
                 onPlaceTower={handlePlaceTower}
                 onPlaceSpecialist={() => undefined}
                 onCanvasMouseMove={(x, y) => setDragPos({ x, y })}
+                onCanvasMouseLeave={() => setDragPos(null)}
               />            </div>
 
             {/* Right 20%: Integrated Tower Command Dock (Switches cleanly between Tower Shop & Upgrade Inspector) */}

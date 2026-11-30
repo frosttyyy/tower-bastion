@@ -303,6 +303,8 @@ export interface MapDefinition {
   bgColor: string;
   pathColor: string;
   pathBorderColor: string;
+  /** Shared breach destination. Every lane must terminate at this world-space point. */
+  core: Waypoint;
   lanes: MapLane[];
   obstacles: MapObstacle[];
   thumbnailGradient: string;

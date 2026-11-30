@@ -19,11 +19,10 @@ import type {
 } from "../../types/game.ts";
 import { compilePath, pointAtDistance, type CompiledPath } from "./path.ts";
 import { createRandomSource } from "./rng.ts";
+import { isValidTowerPlacement } from "./geometry.ts";
 
 export const SIMULATION_HZ = 60;
 const DT = 1 / SIMULATION_HZ;
-const FIELD_WIDTH = 1000;
-const FIELD_HEIGHT = 650;
 
 export type SimulationStatus = "playing" | "victory" | "defeat";
 
@@ -260,15 +259,6 @@ function scaledCost(base: number, multiplier: number, step = 5): number {
   return Math.round((base * multiplier) / step) * step;
 }
 
-function distanceToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const lengthSquared = dx * dx + dy * dy;
-  if (lengthSquared === 0) return Math.hypot(px - ax, py - ay);
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSquared));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-
 function towerCostMultiplier(difficulty: Difficulty): number {
   return DIFFICULTIES[difficulty].costMultiplier;
 }
@@ -409,7 +399,7 @@ export class GameSimulation {
     const definition = TOWERS_DATA.find((tower) => tower.id === towerDefId);
     if (!definition) return this.reject("Unknown tower type");
     if (!Number.isFinite(x) || !Number.isFinite(y)) return this.reject("Placement coordinates must be finite");
-    if (!this.isValidPlacement(x, y, definition.size)) return this.reject("Invalid placement location");
+    if (!isValidTowerPlacement(this.config.map, this.towers, x, y, definition.size)) return this.reject("Invalid placement location");
 
     const cost = scaledCost(definition.cost, towerCostMultiplier(this.config.difficulty));
     if (this.cash < cost) return this.reject("Insufficient cash");
@@ -449,26 +439,6 @@ export class GameSimulation {
     this.cash -= cost;
     this.towers.push(tower);
     return this.accept([{ type: "tower-placed", towerId: id, towerDefId, cost }]);
-  }
-
-  private isValidPlacement(x: number, y: number, footprint: number): boolean {
-    if (x < footprint + 10 || x > FIELD_WIDTH - footprint - 10 || y < footprint + 10 || y > FIELD_HEIGHT - footprint - 10) return false;
-    for (const lane of this.config.map.lanes) {
-      for (let i = 0; i < lane.waypoints.length - 1; i += 1) {
-        const a = lane.waypoints[i];
-        const b = lane.waypoints[i + 1];
-        if (distanceToSegment(x, y, a.x, a.y, b.x, b.y) < footprint + 22) return false;
-      }
-    }
-    for (const obstacle of this.config.map.obstacles) {
-      const radius = obstacle.radius ?? Math.max(obstacle.width ?? 40, obstacle.height ?? 40) / 2;
-      if (Math.hypot(x - obstacle.x, y - obstacle.y) < footprint + radius + 5) return false;
-    }
-    for (const placed of this.towers) {
-      const definition = TOWERS_DATA.find((tower) => tower.id === placed.towerDefId);
-      if (Math.hypot(x - placed.x, y - placed.y) < footprint + (definition?.size ?? 24) + 6) return false;
-    }
-    return true;
   }
 
   private sellTower(towerId: string): CommandResult {

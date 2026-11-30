@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
-import { TOWERS_DATA } from "../data/towers";
+import { isValidTowerPlacement, getTowerFootprint, FIELD_WIDTH, FIELD_HEIGHT } from "../game/geometry";
+import { screenToWorld } from "../game/rendering/coordinates";
 import type {
   ActiveEnemy,
   MapDefinition,
@@ -13,6 +14,8 @@ import {
   drawEnemy,
   drawMapObstacles,
   drawMapTerrain,
+  drawBuildGrid,
+  drawMapCore,
   drawMapTracks,
   drawProjectile,
   drawRangeIndicator,
@@ -38,45 +41,7 @@ interface GameCanvasProps {
   onPlaceTower: (x: number, y: number) => void;
   onPlaceSpecialist: (x: number, y: number) => void;
   onCanvasMouseMove?: (x: number, y: number) => void;
-}
-
-const FIELD_WIDTH = 1000;
-const FIELD_HEIGHT = 650;
-
-function distanceToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const lengthSquared = dx * dx + dy * dy;
-  if (lengthSquared === 0) return Math.hypot(px - ax, py - ay);
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSquared));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-
-/** Preview only. The simulation repeats and owns the authoritative placement validation. */
-function previewPlacementValid(
-  map: MapDefinition,
-  towers: PlacedTower[],
-  x: number,
-  y: number,
-  footprint: number,
-): boolean {
-  if (x < footprint + 10 || x > FIELD_WIDTH - footprint - 10 || y < footprint + 10 || y > FIELD_HEIGHT - footprint - 10) return false;
-  for (const lane of map.lanes) {
-    for (let index = 0; index < lane.waypoints.length - 1; index += 1) {
-      const a = lane.waypoints[index];
-      const b = lane.waypoints[index + 1];
-      if (distanceToSegment(x, y, a.x, a.y, b.x, b.y) < footprint + 22) return false;
-    }
-  }
-  for (const obstacle of map.obstacles) {
-    const radius = obstacle.radius ?? Math.max(obstacle.width ?? 40, obstacle.height ?? 40) / 2;
-    if (Math.hypot(x - obstacle.x, y - obstacle.y) < footprint + radius + 5) return false;
-  }
-  for (const tower of towers) {
-    const existingFootprint = TOWERS_DATA.find((definition) => definition.id === tower.towerDefId)?.size ?? 22;
-    if (Math.hypot(x - tower.x, y - tower.y) < footprint + existingFootprint + 6) return false;
-  }
-  return true;
+  onCanvasMouseLeave?: () => void;
 }
 
 /**
@@ -102,9 +67,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = (props) => {
       ctx.save();
       ctx.clearRect(0, 0, FIELD_WIDTH, FIELD_HEIGHT);
       drawMapTerrain(ctx, current.map);
+      drawBuildGrid(ctx, current.map);
       drawMapTracks(ctx, current.map);
       drawSpawnIndicators(ctx, current.map, timestamp);
       drawMapObstacles(ctx, current.map);
+      drawMapCore(ctx, current.map, timestamp);
 
       for (const tower of current.towers) {
         const buffed = current.towers.some((support) =>
@@ -123,13 +90,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = (props) => {
       }
 
       if (current.draggingTower && current.dragPos) {
-        const valid = previewPlacementValid(current.map, current.towers, current.dragPos.x, current.dragPos.y, current.draggingTower.size);
+        const valid = isValidTowerPlacement(current.map, current.towers, current.dragPos.x, current.dragPos.y, current.draggingTower.size);
         drawRangeIndicator(ctx, current.dragPos.x, current.dragPos.y, current.draggingTower.range, valid);
         drawDragPreview(ctx, current.dragPos.x, current.dragPos.y, current.draggingTower, valid);
       }
 
       if (current.draggingSpecialist && current.dragPos) {
-        const valid = previewPlacementValid(current.map, current.towers, current.dragPos.x, current.dragPos.y, 26);
+        const valid = isValidTowerPlacement(current.map, current.towers, current.dragPos.x, current.dragPos.y, 26);
         drawRangeIndicator(ctx, current.dragPos.x, current.dragPos.y, 130, valid);
         drawSpecialistDragPreview(ctx, current.dragPos.x, current.dragPos.y, valid);
       }
@@ -148,17 +115,28 @@ export const GameCanvas: React.FC<GameCanvasProps> = (props) => {
     };
   }, []);
 
+  // object-fit: contain may letterbox the canvas bitmap inside its CSS element.
+  // Exclude the CSS border, invert the renderer's aspect-preserving transform, and reject letterbox clicks.
   const toFieldPoint = (event: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    return {
-      x: Math.max(0, Math.min(FIELD_WIDTH, (event.clientX - rect.left) * FIELD_WIDTH / rect.width)),
-      y: Math.max(0, Math.min(FIELD_HEIGHT, (event.clientY - rect.top) * FIELD_HEIGHT / rect.height)),
-    };
+    const canvas = event.currentTarget;
+    const rect = canvas.getBoundingClientRect();
+    return screenToWorld(
+      { x: event.clientX, y: event.clientY },
+      {
+        left: rect.left + canvas.clientLeft,
+        top: rect.top + canvas.clientTop,
+        width: canvas.clientWidth,
+        height: canvas.clientHeight,
+      },
+      FIELD_WIDTH,
+      FIELD_HEIGHT,
+    );
   };
 
   const handleClick = (event: React.MouseEvent<HTMLCanvasElement>) => {
     const current = propsRef.current;
     const point = toFieldPoint(event);
+    if (!point) return;
     if (current.draggingTower) {
       current.onPlaceTower(point.x, point.y);
       return;
@@ -168,7 +146,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = (props) => {
       return;
     }
 
-    const clickedTower = [...current.towers].reverse().find((tower) => Math.hypot(tower.x - point.x, tower.y - point.y) <= 28);
+    const clickedTower = [...current.towers].reverse().find((tower) => Math.hypot(tower.x - point.x, tower.y - point.y) <= getTowerFootprint(tower.towerDefId) + 8);
     if (clickedTower) {
       current.onSelectTower(clickedTower);
       return;
@@ -183,7 +161,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = (props) => {
   const handleDoubleClick = (event: React.MouseEvent<HTMLCanvasElement>) => {
     const current = propsRef.current;
     const point = toFieldPoint(event);
-    const clickedTower = [...current.towers].reverse().find((tower) => Math.hypot(tower.x - point.x, tower.y - point.y) <= 28);
+    if (!point) return;
+    const clickedTower = [...current.towers].reverse().find((tower) => Math.hypot(tower.x - point.x, tower.y - point.y) <= getTowerFootprint(tower.towerDefId) + 8);
     if (clickedTower) current.onDoubleClickTower(clickedTower);
   };
 
@@ -191,7 +170,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = (props) => {
     const current = propsRef.current;
     if (!current.draggingTower && !current.draggingSpecialist) return;
     const point = toFieldPoint(event);
-    current.onCanvasMouseMove?.(point.x, point.y);
+    if (point) current.onCanvasMouseMove?.(point.x, point.y);
+    else current.onCanvasMouseLeave?.();
   };
 
   return (
@@ -203,6 +183,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = (props) => {
         onClick={handleClick}
         onDoubleClick={handleDoubleClick}
         onMouseMove={handleMouseMove}
+        onMouseLeave={() => propsRef.current.onCanvasMouseLeave?.()}
         className="w-full h-full max-w-[1000px] max-h-[650px] aspect-[1000/650] shadow-2xl rounded-xl border border-stone-800 cursor-crosshair object-contain"
         aria-label="Tower Bastion battlefield"
       />

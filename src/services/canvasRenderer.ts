@@ -9,6 +9,7 @@ import {
 } from '../types/game';
 import { TOWERS_DATA } from '../data/towers';
 import { SPECIALISTS_DATA } from '../data/specialists';
+import { FIELD_WIDTH, FIELD_HEIGHT, isValidTowerPlacement } from '../game/geometry';
 
 export interface ShockwaveRing {
   x: number;
@@ -74,22 +75,35 @@ function getSpriteImage(path: string): HTMLImageElement | null {
 
 export function drawMapTerrain(ctx: CanvasRenderingContext2D, map: MapDefinition) {
   ctx.fillStyle = map.bgColor;
-  ctx.fillRect(0, 0, 1000, 650);
+  ctx.fillRect(0, 0, FIELD_WIDTH, FIELD_HEIGHT);
 
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
   ctx.lineWidth = 1;
   const gridSize = 40;
-  for (let x = 0; x < 1000; x += gridSize) {
+  for (let x = 0; x < FIELD_WIDTH; x += gridSize) {
     ctx.beginPath();
     ctx.moveTo(x, 0);
-    ctx.lineTo(x, 650);
+    ctx.lineTo(x, FIELD_HEIGHT);
     ctx.stroke();
   }
-  for (let y = 0; y < 650; y += gridSize) {
+  for (let y = 0; y < FIELD_HEIGHT; y += gridSize) {
     ctx.beginPath();
     ctx.moveTo(0, y);
-    ctx.lineTo(1000, y);
+    ctx.lineTo(FIELD_WIDTH, y);
     ctx.stroke();
+  }
+
+  // A framed perimeter gives the map a consistent spatial boundary.
+  ctx.strokeStyle = 'rgba(160, 205, 198, 0.24)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(8, 8, FIELD_WIDTH - 16, FIELD_HEIGHT - 16);
+  ctx.strokeStyle = 'rgba(160, 205, 198, 0.18)';
+  ctx.lineWidth = 1;
+  for (let x = 40; x < FIELD_WIDTH; x += 80) {
+    ctx.beginPath(); ctx.moveTo(x, 8); ctx.lineTo(x, 16); ctx.moveTo(x, FIELD_HEIGHT - 8); ctx.lineTo(x, FIELD_HEIGHT - 16); ctx.stroke();
+  }
+  for (let y = 40; y < FIELD_HEIGHT; y += 80) {
+    ctx.beginPath(); ctx.moveTo(8, y); ctx.lineTo(16, y); ctx.moveTo(FIELD_WIDTH - 8, y); ctx.lineTo(FIELD_WIDTH - 16, y); ctx.stroke();
   }
 
   if (map.theme === 'plains') {
@@ -112,6 +126,21 @@ export function drawMapTerrain(ctx: CanvasRenderingContext2D, map: MapDefinition
     ctx.lineTo(240, 260);
     ctx.lineTo(380, 300);
     ctx.stroke();
+  }
+}
+
+export function drawBuildGrid(ctx: CanvasRenderingContext2D, map: MapDefinition) {
+  for (let y = 20; y < FIELD_HEIGHT; y += 40) {
+    for (let x = 20; x < FIELD_WIDTH; x += 40) {
+      if (!isValidTowerPlacement(map, [], x, y, 18)) continue;
+      ctx.fillStyle = 'rgba(101, 217, 212, 0.045)';
+      ctx.fillRect(x - 14, y - 14, 28, 28);
+      ctx.strokeStyle = 'rgba(132, 211, 202, 0.10)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x - 14, y - 14, 28, 28);
+      ctx.fillStyle = 'rgba(160, 226, 216, 0.22)';
+      ctx.fillRect(x - 1, y - 1, 2, 2);
+    }
   }
 }
 
@@ -139,7 +168,70 @@ export function drawMapTracks(ctx: CanvasRenderingContext2D, map: MapDefinition)
     ctx.setLineDash([8, 12]);
     ctx.stroke();
     ctx.setLineDash([]);
+
+    // Direction chevrons follow each segment in enemy path order.
+    ctx.strokeStyle = 'rgba(255, 239, 194, 0.62)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < lane.waypoints.length - 1; i += 1) {
+      const a = lane.waypoints[i], b = lane.waypoints[i + 1];
+      const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
+      if (length < 90) continue;
+      const angle = Math.atan2(dy, dx);
+      for (let distance = 62; distance < length - 24; distance += 105) {
+        ctx.save();
+        ctx.translate(a.x + (dx / length) * distance, a.y + (dy / length) * distance);
+        ctx.rotate(angle);
+        ctx.beginPath(); ctx.moveTo(-6, -6); ctx.lineTo(2, 0); ctx.lineTo(-6, 6); ctx.stroke();
+        ctx.restore();
+      }
+    }
   }
+}
+
+export function drawMapCore(ctx: CanvasRenderingContext2D, map: MapDefinition, timestamp: number) {
+  const { x, y } = map.core;
+  const pulse = 0.5 + (Math.sin(timestamp * 0.003) + 1) * 0.12;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = 'rgba(3, 9, 14, 0.72)';
+  ctx.beginPath(); ctx.arc(0, 0, 54, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(228, 184, 101, 0.38)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(0, 0, 49, 0, Math.PI * 2); ctx.stroke();
+  ctx.shadowColor = '#e7b65f';
+  ctx.shadowBlur = 16 + pulse * 18;
+  ctx.fillStyle = '#17232b';
+  ctx.strokeStyle = '#e7b65f';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i += 1) {
+    const angle = Math.PI / 8 + i * Math.PI / 4;
+    const px = Math.cos(angle) * 37, py = Math.sin(angle) * 37;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = 'rgba(255, 224, 165, 0.7)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(0, 0, 27, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = '#9b682f';
+  ctx.beginPath(); ctx.arc(0, 0, 19, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#f3c66e';
+  ctx.beginPath(); ctx.arc(0, 0, 11 + pulse * 3, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff2c9';
+  ctx.beginPath(); ctx.arc(0, 0, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(231, 182, 95, 0.9)';
+  ctx.lineWidth = 4;
+  for (let i = 0; i < 4; i += 1) {
+    ctx.save(); ctx.rotate(i * Math.PI / 2);
+    ctx.beginPath(); ctx.moveTo(0, -40); ctx.lineTo(0, -49); ctx.stroke();
+    ctx.restore();
+  }
+  ctx.fillStyle = '#f4d18a';
+  ctx.font = '700 12px Inter, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('CORE', 0, 68);
+  ctx.restore();
 }
 
 export function drawSpawnIndicators(ctx: CanvasRenderingContext2D, map: MapDefinition, timestamp: number) {

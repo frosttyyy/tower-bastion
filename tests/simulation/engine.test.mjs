@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { GameSimulation, getBossPhaseForHealth, getCombatStatsWithSupport, resolveDamage } from "../../src/game/simulation/engine.ts";
 import { compilePath, pointAtDistance } from "../../src/game/simulation/path.ts";
 import { createRandomSource } from "../../src/game/simulation/rng.ts";
+import { isValidTowerPlacement } from "../../src/game/geometry.ts";
+import { screenToWorld } from "../../src/game/rendering/coordinates.ts";
 import { MAPS_DATA, DIFFICULTIES } from "../../src/data/maps.ts";
 
 function createSimulation(seed = 12345) {
@@ -16,6 +18,41 @@ function createSimulation(seed = 12345) {
     towerXp: { archer: 100_000, cannon: 100_000 },
   });
 }
+
+
+test("all map lanes converge on their declared Core endpoint", () => {
+  for (const map of MAPS_DATA) {
+    assert.ok(map.lanes.length > 0, map.id);
+    for (const lane of map.lanes) assert.deepEqual(lane.waypoints.at(-1), map.core, `${map.id} lane ${lane.id}`);
+    assert.ok(map.core.x >= 50 && map.core.x <= 950, `${map.id} Core x bounds`);
+    assert.ok(map.core.y >= 50 && map.core.y <= 600, `${map.id} Core y bounds`);
+  }
+});
+
+test("shared placement geometry excludes routes, obstacles, Core, bounds, and tower footprints", () => {
+  const map = MAPS_DATA.find((item) => item.id === "verdant_crossway");
+  assert.ok(map);
+  assert.equal(isValidTowerPlacement(map, [], 500, 100, 20), true);
+  assert.equal(isValidTowerPlacement(map, [], 100, 140, 20), false, "route corridor");
+  assert.equal(isValidTowerPlacement(map, [], 180, 280, 20), false, "tree obstacle");
+  assert.equal(isValidTowerPlacement(map, [], map.core.x, map.core.y, 20), false, "Core platform");
+  assert.equal(isValidTowerPlacement(map, [], 5, 5, 20), false, "world boundary");
+  assert.equal(isValidTowerPlacement(map, [{ towerDefId: "archer", x: 500, y: 100 }], 540, 100, 20), false, "tower footprint overlap");
+  const simulation = createSimulation();
+  assert.equal(simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: map.core.x, y: map.core.y }).accepted, false);
+});
+
+test("pointer coordinates invert the exact letterboxed battlefield transform", () => {
+  const tallRect = { left: 100, top: 50, width: 800, height: 800 };
+  assert.deepEqual(screenToWorld({ x: 500, y: 450 }, tallRect, 1000, 650), { x: 500, y: 325 });
+  assert.equal(screenToWorld({ x: 500, y: 100 }, tallRect, 1000, 650), null, "top letterbox is outside the world");
+  assert.equal(screenToWorld({ x: 500, y: 800 }, tallRect, 1000, 650), null, "bottom letterbox is outside the world");
+  const wideRect = { left: 20, top: 40, width: 1200, height: 600 };
+  const center = screenToWorld({ x: 620, y: 340 }, wideRect, 1000, 650);
+  assert.ok(center);
+  assert.ok(Math.abs(center.x - 500) < 1e-9);
+  assert.ok(Math.abs(center.y - 325) < 1e-9);
+});
 
 test("seeded random source repeats the same sequence", () => {
   const first = createRandomSource(42);
