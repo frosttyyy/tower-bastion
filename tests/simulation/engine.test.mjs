@@ -184,17 +184,15 @@ test("a placed archer attacks enemies and earns kill rewards through simulation 
   assert.ok(result.snapshot.towers[0].totalDamage > 0);
 });
 
-test("lead enemies reject physical damage without lead penetration", () => {
-  const simulation = createSimulation(10);
+test("targeting priority changes are validated and reflected in snapshots", () => {
+  const simulation = createSimulation();
   simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 500, y: 200 });
   const towerId = simulation.getSnapshot().towers[0].id;
 
-  // Round 20 introduces armored enemies, whose archetype is lead-armored.
-  for (let i = 0; i < 19; i += 1) {
-    simulation.dispatch({ type: "start-wave" });
-    simulation.advance(60 * 80);
-    if (simulation.getSnapshot().status !== "playing") break;
-  }
+  const changed = simulation.dispatch({ type: "set-target-priority", towerId, priority: "strong" });
+  assert.equal(changed.accepted, true);
+  assert.equal(simulation.getSnapshot().towers[0].targetPriority, "strong");
 
-  assert.ok(towerId.length > 0);
+  const invalid = simulation.dispatch({ type: "set-target-priority", towerId: "missing", priority: "first" });
+  assert.equal(invalid.accepted, false);
 });
