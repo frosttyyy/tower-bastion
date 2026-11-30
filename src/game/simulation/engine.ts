@@ -225,6 +225,24 @@ function bossPhaseSpeedMultiplier(phase: 1 | 2 | 3): number {
   return phase === 3 ? 1.3 : phase === 2 ? 1.15 : 1;
 }
 
+export function getCombatStatsWithSupport(
+  tower: Pick<SimulationTower, "id" | "towerDefId" | "x" | "y" | "damage" | "attackSpeed" | "pierce">,
+  supports: readonly Pick<SimulationTower, "id" | "towerDefId" | "x" | "y" | "range" | "tierPath1">[],
+): { damage: number; attackSpeed: number; pierce: number } {
+  let damage = tower.damage;
+  let attackSpeed = tower.attackSpeed;
+  let pierce = tower.pierce;
+  for (const support of supports) {
+    if (support.id === tower.id || support.towerDefId !== "alchemist" || support.tierPath1 < 3) continue;
+    if (Math.hypot(support.x - tower.x, support.y - tower.y) > support.range) continue;
+    const advancedBrew = support.tierPath1 >= 4;
+    damage += advancedBrew ? 2 : 1;
+    pierce += advancedBrew ? 3 : 2;
+    attackSpeed *= advancedBrew ? 1.25 : 1.15;
+  }
+  return { damage, attackSpeed, pierce };
+}
+
 function scaledCost(base: number, multiplier: number, step = 5): number {
   return Math.round((base * multiplier) / step) * step;
 }
@@ -592,18 +610,7 @@ export class GameSimulation {
   }
 
   private getCombatTower(tower: SimulationTower): SimulationTower {
-    let damage = tower.damage;
-    let attackSpeed = tower.attackSpeed;
-    let pierce = tower.pierce;
-    for (const support of this.towers) {
-      if (support.id === tower.id || support.towerDefId !== "alchemist" || support.tierPath1 < 3) continue;
-      if (Math.hypot(support.x - tower.x, support.y - tower.y) > support.range) continue;
-      const advancedBrew = support.tierPath1 >= 4;
-      damage += advancedBrew ? 2 : 1;
-      pierce += advancedBrew ? 3 : 2;
-      attackSpeed *= advancedBrew ? 1.25 : 1.15;
-    }
-    return { ...tower, damage, attackSpeed, pierce };
+    return { ...tower, ...getCombatStatsWithSupport(tower, this.towers) };
   }
 
   private updateTowers(events: SimulationEvent[]): void {
