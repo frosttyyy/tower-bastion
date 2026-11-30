@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "react-example",
+      "name": "tower-bastion-td",
       "dependencies": {
         "@tailwindcss/vite": "^4.3.3",
         "canvas-confetti": "^1.9.4",
