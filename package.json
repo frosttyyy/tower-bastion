@@ -11,7 +11,7 @@
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1",
     "lint": "tsc --noEmit",
-    "test": "node --test",
+    "test": "node --test tests",
     "check": "npm run lint && npm test && npm run build && npm run smoke",
     "smoke": "node scripts/smoke-test.mjs"
   },
