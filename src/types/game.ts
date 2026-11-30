@@ -31,6 +31,7 @@ export interface UpgradeTier {
     camoDetection?: boolean;
     leadPop?: boolean;
     incomePerRound?: number;
+    stunDuration?: number;
   };
   hasActiveAbility?: boolean;
   abilityName?: string;
@@ -190,6 +191,8 @@ export interface EnemyDefinition {
   shieldHp?: number;
   hasArmor?: boolean;
   armorReduction?: number;
+  resistances?: Partial<Record<DamageType, number>>;
+  stunResistance?: number;
   childCount?: number;
   childType?: EnemyType;
   isBossClass?: boolean;
