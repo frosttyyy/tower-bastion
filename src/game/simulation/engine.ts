@@ -89,6 +89,7 @@ export interface SimulationProjectile {
   readonly id: string;
   readonly sourceTowerId: string;
   readonly targetEnemyId: string;
+  readonly hitEnemyIds: readonly string[];
   readonly x: number;
   readonly y: number;
   readonly vx: number;
@@ -568,6 +569,7 @@ export class GameSimulation {
       id,
       sourceTowerId: tower.id,
       targetEnemyId: target.id,
+      hitEnemyIds: [],
       x: tower.x + Math.cos(angle) * (definition.size + 4),
       y: tower.y + Math.sin(angle) * (definition.size + 4),
       vx: Math.cos(angle) * speed,
@@ -605,7 +607,7 @@ export class GameSimulation {
       const updated = { ...projectile, x, y, vx, vy, lifeTicks };
       const hit = this.enemies.find((enemy) =>
         (!enemy.isCamo || updated.canHitCamo) &&
-        (!updated.hitsDealt || true) &&
+        !updated.hitEnemyIds.includes(enemy.id) &&
         Math.hypot(enemy.x - x, enemy.y - y) <= enemy.radius + 5
       );
       if (hit) {
@@ -617,7 +619,7 @@ export class GameSimulation {
           this.damageEnemy(hit.id, updated.damage, updated.damageType, updated.sourceTowerId, events, updated.canHitLead, updated.slowAmount);
         }
         if (updated.pierceRemaining > 1 && updated.splashRadius <= 0) {
-          remaining.push({ ...updated, targetEnemyId: "", pierceRemaining: updated.pierceRemaining - 1, maxLifeTicks: updated.maxLifeTicks });
+          remaining.push({ ...updated, targetEnemyId: "", hitEnemyIds: [...updated.hitEnemyIds, hit.id], pierceRemaining: updated.pierceRemaining - 1 });
         }
         continue;
       }
@@ -627,7 +629,6 @@ export class GameSimulation {
   }
 
   private applyFrostPulse(tower: SimulationTower, events: SimulationEvent[]): void {
-    const radius = Math.max(tower.splashRadius, 1);
     const victims = this.enemies.filter((enemy) =>
       (!enemy.isCamo || tower.camoDetection) && Math.hypot(enemy.x - tower.x, enemy.y - tower.y) <= tower.range
     );
@@ -639,7 +640,6 @@ export class GameSimulation {
         slowFactor: Math.min(item.slowFactor, 1 - Math.max(tower.slowAmount, 0.25)),
       } : item);
     }
-    void radius;
   }
 
   private applyChainDamage(tower: SimulationTower, primary: SimulationEnemy, events: SimulationEvent[]): void {
