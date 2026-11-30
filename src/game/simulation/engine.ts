@@ -135,10 +135,10 @@ export function resolveDamage(
   let damage = rawDamage;
   if (enemy.hasArmor && damageType === "physical") {
     const reduction = Math.min(0.95, Math.max(0, enemy.armorReduction));
-    damage = Math.max(1, Math.round(damage * (1 - reduction)));
+    damage *= 1 - reduction;
   }
   const resistance = Math.min(0.95, Math.max(0, enemy.resistances?.[damageType] ?? 0));
-  damage = Math.max(1, Math.round(damage * (1 - resistance)));
+  damage *= 1 - resistance;
 
   const shieldDamage = Math.min(enemy.shield, damage);
   const shield = Math.max(0, enemy.shield - shieldDamage);
@@ -591,21 +591,38 @@ export class GameSimulation {
     }
   }
 
+  private getCombatTower(tower: SimulationTower): SimulationTower {
+    let damage = tower.damage;
+    let attackSpeed = tower.attackSpeed;
+    let pierce = tower.pierce;
+    for (const support of this.towers) {
+      if (support.id === tower.id || support.towerDefId !== "alchemist" || support.tierPath1 < 3) continue;
+      if (Math.hypot(support.x - tower.x, support.y - tower.y) > support.range) continue;
+      const advancedBrew = support.tierPath1 >= 4;
+      damage += advancedBrew ? 2 : 1;
+      pierce += advancedBrew ? 3 : 2;
+      attackSpeed *= advancedBrew ? 1.25 : 1.15;
+    }
+    return { ...tower, damage, attackSpeed, pierce };
+  }
+
   private updateTowers(events: SimulationEvent[]): void {
     for (const tower of this.towers) {
       const definition = this.getTowerDefinition(tower.towerDefId);
-      if (definition.id === "gold_mine" || tower.damage <= 0 || tower.attackSpeed <= 0 || this.tick < tower.nextAttackTick) continue;
-      const target = this.findTarget(tower);
+      if (definition.id === "gold_mine" || this.tick < tower.nextAttackTick) continue;
+      const combatTower = this.getCombatTower(tower);
+      if (combatTower.damage <= 0 || combatTower.attackSpeed <= 0) continue;
+      const target = this.findTarget(combatTower);
       if (!target) continue;
-      const nextAttackTick = this.tick + Math.max(1, Math.ceil(SIMULATION_HZ / tower.attackSpeed));
+      const nextAttackTick = this.tick + Math.max(1, Math.ceil(SIMULATION_HZ / combatTower.attackSpeed));
       this.towers = this.towers.map((item) => item.id === tower.id ? { ...item, nextAttackTick } : item);
       if (definition.id === "frost_sorcerer") {
-        this.applyFrostPulse(tower, events);
-      } else if (tower.projectileSpeed <= 0 || definition.id === "laser_turret" || definition.id === "tesla_coil") {
-        this.damageEnemy(target.id, tower.damage, definition.damageType, tower.id, events, tower.leadPop, tower.slowAmount, tower.stunDuration);
-        if (definition.id === "tesla_coil") this.applyChainDamage(tower, target, events);
+        this.applyFrostPulse(combatTower, events);
+      } else if (combatTower.projectileSpeed <= 0 || definition.id === "laser_turret" || definition.id === "tesla_coil") {
+        this.damageEnemy(target.id, combatTower.damage, definition.damageType, tower.id, events, combatTower.leadPop, combatTower.slowAmount, combatTower.stunDuration);
+        if (definition.id === "tesla_coil") this.applyChainDamage(combatTower, target, events);
       } else {
-        this.createProjectile(tower, definition, target);
+        this.createProjectile(combatTower, definition, target);
       }
     }
   }
