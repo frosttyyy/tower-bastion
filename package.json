@@ -31,5 +31,5 @@
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2"
   },
-  "description": "Browser-first tower defense game built with React, TypeScript, Vite, and Canvas 2D."
+  "description": "A 2D browser-first tower defense game built with React, TypeScript, Vite, and Canvas."
 }
