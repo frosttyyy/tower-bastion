@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GameSimulation } from "../../src/game/simulation/engine.ts";
+import { GameSimulation, resolveDamage } from "../../src/game/simulation/engine.ts";
 import { compilePath, pointAtDistance } from "../../src/game/simulation/path.ts";
 import { createRandomSource } from "../../src/game/simulation/rng.ts";
 import { MAPS_DATA, DIFFICULTIES } from "../../src/data/maps.ts";
@@ -195,4 +195,46 @@ test("targeting priority changes are validated and reflected in snapshots", () =
 
   const invalid = simulation.dispatch({ type: "set-target-priority", towerId: "missing", priority: "first" });
   assert.equal(invalid.accepted, false);
+});
+
+test("physical damage is reduced by armor while explosive damage bypasses it", () => {
+  const armored = { hp: 100, shield: 0, isLead: false, hasArmor: true, armorReduction: 0.4 };
+  const physical = resolveDamage(armored, 10, "physical", false);
+  const explosive = resolveDamage(armored, 10, "explosive", false);
+
+  assert.equal(physical.hp, 94);
+  assert.equal(physical.damage, 6);
+  assert.equal(explosive.hp, 90);
+  assert.equal(explosive.damage, 10);
+});
+
+test("lead blocks physical damage unless the attack has lead penetration", () => {
+  const lead = { hp: 100, shield: 0, isLead: true, hasArmor: false, armorReduction: 0 };
+  const blocked = resolveDamage(lead, 10, "physical", false);
+  const penetrated = resolveDamage(lead, 10, "physical", true);
+  const explosive = resolveDamage(lead, 10, "explosive", false);
+
+  assert.equal(blocked.applied, false);
+  assert.equal(blocked.hp, 100);
+  assert.equal(penetrated.hp, 90);
+  assert.equal(explosive.hp, 90);
+});
+
+test("shields absorb incoming damage before health", () => {
+  const shielded = { hp: 100, shield: 8, isLead: false, hasArmor: false, armorReduction: 0 };
+  const partial = resolveDamage(shielded, 5, "physical", false);
+  const broken = resolveDamage(shielded, 12, "physical", false);
+
+  assert.equal(partial.shield, 3);
+  assert.equal(partial.hp, 100);
+  assert.equal(partial.damage, 5);
+  assert.equal(broken.shield, 0);
+  assert.equal(broken.hp, 96);
+  assert.equal(broken.damage, 12);
+});
+
+test("invalid damage values cannot change enemy health", () => {
+  const enemy = { hp: 100, shield: 10, isLead: false, hasArmor: false, armorReduction: 0 };
+  assert.equal(resolveDamage(enemy, -5, "physical", false).applied, false);
+  assert.equal(resolveDamage(enemy, Number.NaN, "physical", false).hp, 100);
 });
