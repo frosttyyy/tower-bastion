@@ -1,6 +1,0 @@
-{
-  "name": "Tower Bastion TD",
-  "description": "An action-packed strategy Tower Defense game featuring 15 distinct towers with 3-path upgrade trees, Tier 6 Masteries, 5 enemy archetypes, epic multi-phase bosses, and endless Freeplay scaling.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
