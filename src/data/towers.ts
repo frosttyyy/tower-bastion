@@ -114,10 +114,10 @@ export const TOWERS_DATA: TowerDefinition[] = [
         description: 'Knocks back and stuns dense enemy formations.',
         tiers: [
           { tier: 1, name: 'Reinforced Barrel', cost: 150, xpRequired: 0, description: 'Increases range by +25.', icon: 'Compass', statBoosts: { range: 25 } },
-          { tier: 2, name: 'Concussive Force', cost: 300, xpRequired: 300, description: 'Explosions briefly stun struck enemies for 0.4s.', icon: 'ZapOff', statBoosts: { damage: 1 } },
-          { tier: 3, name: 'Heavy Impact', cost: 1250, xpRequired: 800, description: 'Stuns standard enemies for 1.2s and interrupts minibosses.', icon: 'Anchor', statBoosts: { damage: 3, range: 15 } },
+          { tier: 2, name: 'Concussive Force', cost: 300, xpRequired: 300, description: 'Explosions briefly stun struck enemies for 0.4s.', icon: 'ZapOff', statBoosts: { damage: 1, stunDuration: 0.4 } },
+          { tier: 3, name: 'Heavy Impact', cost: 1250, xpRequired: 800, description: 'Stuns standard enemies for 1.2s and interrupts minibosses.', icon: 'Anchor', statBoosts: { damage: 3, range: 15, stunDuration: 1.2 } },
           { tier: 4, name: 'Seismic Shockwave', cost: 3500, xpRequired: 2200, description: 'Displaces enemies backwards along the road with kinetic force.', icon: 'Activity', statBoosts: { damage: 6, splashRadius: 20 } },
-          { tier: 5, name: 'Crushing Juggernaut', cost: 32000, xpRequired: 6000, description: 'T5: Completely immobilizes non-boss units with continuous concussion shockwaves.', icon: 'Shield', statBoosts: { damage: 25, attackSpeed: 1.3, splashRadius: 35 } },
+          { tier: 5, name: 'Crushing Juggernaut', cost: 32000, xpRequired: 6000, description: 'T5: Completely immobilizes non-boss units with continuous concussion shockwaves.', icon: 'Shield', statBoosts: { damage: 25, attackSpeed: 1.3, splashRadius: 35, stunDuration: 1.8 } },
         ],
       },
     ],
