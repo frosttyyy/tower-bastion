@@ -202,6 +202,8 @@ export interface SimulationConfig {
   readonly startingLives: number;
   readonly seed: number;
   readonly startingRound?: number;
+  /** Persistent tower research XP available when this run starts. */
+  readonly towerXp?: Readonly<Record<string, number>>;
 }
 
 export interface CommandResult {
@@ -283,6 +285,9 @@ export class GameSimulation {
     if (config.map.lanes.length === 0) throw new Error("The selected map has no routes");
     if (!Number.isFinite(config.startingCash) || config.startingCash < 0) throw new RangeError("startingCash must be non-negative");
     if (!Number.isSafeInteger(config.startingLives) || config.startingLives < 1) throw new RangeError("startingLives must be a positive integer");
+    for (const [towerId, xp] of Object.entries(config.towerXp ?? {})) {
+      if (!Number.isFinite(xp) || xp < 0) throw new RangeError(`towerXp[${towerId}] must be a non-negative finite number`);
+    }
     this.config = config;
     this.random = createRandomSource(config.seed);
     this.paths = config.map.lanes.map((lane) => compilePath(lane.waypoints));
@@ -452,7 +457,21 @@ export class GameSimulation {
     const definition = this.getTowerDefinition(tower.towerDefId);
     const currentTier = pathIndex === 0 ? tower.tierPath1 : pathIndex === 1 ? tower.tierPath2 : tower.tierPath3;
     const upgrade = definition.paths[pathIndex].tiers[currentTier];
-    if (!upgrade) return this.reject("This upgrade path is already at maximum tier");
+    if (!upgrade || currentTier >= 5) return this.reject("This upgrade path is already at maximum tier");
+
+    const towerTiers = [tower.tierPath1, tower.tierPath2, tower.tierPath3];
+    const towerXp = this.config.towerXp?.[tower.towerDefId] ?? 0;
+    const requiredXp = upgrade.xpRequired ?? 0;
+    if (towerXp < requiredXp) return this.reject(`Requires ${requiredXp} tower XP`);
+    if (currentTier === 0 && towerTiers.filter((tier, index) => index !== pathIndex && tier > 0).length >= 2) {
+      return this.reject("Only two upgrade paths may be used");
+    }
+    if (currentTier >= 2 && towerTiers.some((tier, index) => index !== pathIndex && tier >= 3)) {
+      return this.reject("A secondary path is capped at tier 2");
+    }
+    if (currentTier === 4 && towerTiers.some((tier, index) => index !== pathIndex && tier >= 5)) {
+      return this.reject("Only one tier 5 path is allowed");
+    }
 
     const cost = scaledCost(upgrade.cost, towerCostMultiplier(this.config.difficulty));
     if (this.cash < cost) return this.reject("Insufficient cash");
@@ -486,6 +505,11 @@ export class GameSimulation {
     if (!tower) return this.reject("Tower not found");
     if (tower.hasTier6) return this.reject("Tier 6 is already unlocked");
     const definition = this.getTowerDefinition(tower.towerDefId);
+    const highestPathTier = Math.max(tower.tierPath1, tower.tierPath2, tower.tierPath3);
+    if (highestPathTier < 5) return this.reject("A tier 5 upgrade is required before tier 6");
+    const requiredXp = definition.tier6.xpRequired || 15000;
+    const towerXp = this.config.towerXp?.[tower.towerDefId] ?? 0;
+    if (towerXp < requiredXp) return this.reject(`Requires ${requiredXp} tower XP`);
     const cost = scaledCost(definition.tier6.cost, towerCostMultiplier(this.config.difficulty), 50);
     if (this.cash < cost) return this.reject("Insufficient cash");
     const boosts = definition.tier6.statBoosts;

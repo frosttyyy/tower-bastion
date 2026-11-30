@@ -13,6 +13,7 @@ function createSimulation(seed = 12345) {
     startingCash: difficulty.startingCash,
     startingLives: difficulty.startingLives,
     seed,
+    towerXp: { archer: 100_000, cannon: 100_000 },
   });
 }
 
@@ -276,6 +277,7 @@ test("Cannon concussion upgrades expose their stun duration to simulation state"
     startingCash: 3000,
     startingLives: 150,
     seed: 5,
+    towerXp: { cannon: 100_000 },
   });
   const placed = simulation.dispatch({ type: "place-tower", towerDefId: "cannon", x: 500, y: 200 });
   assert.equal(placed.accepted, true);
@@ -334,4 +336,70 @@ test("fractional status damage remains fractional through the shared damage pipe
   const result = resolveDamage(enemy, 0.5, "fire", false);
   assert.equal(result.damage, 0.5);
   assert.equal(result.hp, 9.5);
+});
+
+
+test("upgrade paths enforce the two-path limit and secondary tier cap", () => {
+  const simulation = createSimulation(31);
+  simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 500, y: 200 });
+  const towerId = simulation.getSnapshot().towers[0].id;
+
+  assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 0 }).accepted, true);
+  assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 1 }).accepted, true);
+  const beforeThirdPath = simulation.getSnapshot();
+  const thirdPath = simulation.dispatch({ type: "upgrade-tower", towerId, path: 2 });
+  assert.equal(thirdPath.accepted, false);
+  assert.deepEqual(simulation.getSnapshot(), beforeThirdPath);
+
+  assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 0 }).accepted, true);
+  assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 0 }).accepted, true);
+  assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 0 }).accepted, true);
+  const beforeCrossPath = simulation.getSnapshot();
+  const crossPath = simulation.dispatch({ type: "upgrade-tower", towerId, path: 1 });
+  assert.equal(crossPath.accepted, false);
+  assert.deepEqual(simulation.getSnapshot(), beforeCrossPath);
+});
+
+test("tower XP requirements are enforced by the simulation, not only by the UI", () => {
+  const simulation = new GameSimulation({
+    map: MAPS_DATA[0],
+    difficulty: "easy",
+    startingCash: 10_000,
+    startingLives: 150,
+    seed: 32,
+    towerXp: { archer: 0 },
+  });
+  simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 500, y: 200 });
+  const towerId = simulation.getSnapshot().towers[0].id;
+  assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 0 }).accepted, true);
+
+  const before = simulation.getSnapshot();
+  const locked = simulation.dispatch({ type: "upgrade-tower", towerId, path: 0 });
+  assert.equal(locked.accepted, false);
+  assert.match(locked.reason, /300 tower XP/);
+  assert.deepEqual(simulation.getSnapshot(), before);
+});
+
+test("tier 6 requires a tier 5 branch, sufficient tower XP, and available cash", () => {
+  const simulation = new GameSimulation({
+    map: MAPS_DATA[0],
+    difficulty: "easy",
+    startingCash: 200_000,
+    startingLives: 150,
+    seed: 33,
+    towerXp: { archer: 100_000 },
+  });
+  simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 500, y: 200 });
+  const towerId = simulation.getSnapshot().towers[0].id;
+
+  const early = simulation.dispatch({ type: "upgrade-tier6", towerId });
+  assert.equal(early.accepted, false);
+  assert.match(early.reason, /tier 5 upgrade/);
+
+  for (let tier = 0; tier < 5; tier += 1) {
+    assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 0 }).accepted, true);
+  }
+  const upgraded = simulation.dispatch({ type: "upgrade-tier6", towerId });
+  assert.equal(upgraded.accepted, true);
+  assert.equal(simulation.getSnapshot().towers[0].hasTier6, true);
 });
