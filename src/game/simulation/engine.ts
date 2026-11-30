@@ -184,7 +184,8 @@ export type SimulationCommand =
   | { readonly type: "upgrade-tier6"; readonly towerId: string }
   | { readonly type: "set-target-priority"; readonly towerId: string; readonly priority: TargetPriority }
   | { readonly type: "trigger-active-ability"; readonly towerId: string }
-  | { readonly type: "trigger-tier6-ability"; readonly towerId: string };
+  | { readonly type: "trigger-tier6-ability"; readonly towerId: string }
+  | { readonly type: "continue-freeplay" };
 
 export interface SimulationSnapshot {
   readonly tick: number;
@@ -283,6 +284,7 @@ export class GameSimulation {
   private paused = false;
   private waveActive = false;
   private status: SimulationStatus = "playing";
+  private freeplay = false;
   private nextEntityId = 1;
   private spawnSequence = 0;
 
@@ -305,6 +307,13 @@ export class GameSimulation {
   }
 
   dispatch(command: SimulationCommand): CommandResult {
+    if (command.type === "continue-freeplay") {
+      if (this.status !== "victory") return this.reject("Freeplay is available after victory");
+      this.freeplay = true;
+      this.status = "playing";
+      this.round += 1;
+      return this.accept();
+    }
     if (command.type === "set-paused") {
       if (this.status !== "playing") return this.reject("The run has ended");
       this.paused = command.paused;
@@ -939,7 +948,7 @@ export class GameSimulation {
     this.cash += bonus;
     this.waveActive = false;
     events.push({ type: "wave-completed", round: completedRound, bonus });
-    if (completedRound >= DIFFICULTIES[this.config.difficulty].maxRounds) {
+    if (!this.freeplay && completedRound >= DIFFICULTIES[this.config.difficulty].maxRounds) {
       this.status = "victory";
       events.push({ type: "game-over", result: "victory", round: completedRound });
     } else {
