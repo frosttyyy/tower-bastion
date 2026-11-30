@@ -760,7 +760,7 @@ export class GameSimulation {
         const previousPhase = damagedEnemy.bossPhase;
         const speed = damagedEnemy.speed / bossPhaseSpeedMultiplier(previousPhase) * bossPhaseSpeedMultiplier(nextPhase);
         this.enemies = this.enemies.map((item) => item.id === enemyId ? { ...item, bossPhase: nextPhase, speed } : item);
-        events.push({ type: "boss-phase-changed", enemyId, phase: nextPhase, hpRatio: damagedEnemy.hp / damagedEnemy.maxHp });
+        events.push({ type: "boss-phase-changed", enemyId, phase: nextPhase as 2 | 3, hpRatio: damagedEnemy.hp / damagedEnemy.maxHp });
       }
     }
     if (hp <= 0) this.killEnemy(enemyId, sourceTowerId, events);
