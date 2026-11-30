@@ -1,571 +1,160 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  DifficultyConfig,
-  GameChallenge,
-  MapDefinition,
-  PlacedTower,
-  TargetPriority,
-  TowerDefinition,
-} from "./types/game";
-import { TOWERS_DATA } from "./data/towers";
-import { DIFFICULTIES, MAPS_DATA } from "./data/maps";
-import {
-  GameSettings,
-  addCombatXpToTowers,
-  loadGameSettings,
-  loadPlayerProfile,
-  recordGameStats,
-  saveGameSettings,
-  savePlayerProfile,
-} from "./services/storage";
-import { sound } from "./services/audio";
-import { GameSimulation, type SimulationCommand, type SimulationEvent, type SimulationSnapshot } from "./game/simulation/engine";
-import { toPresentationState } from "./game/simulation/presentation";
+import { useCallback, useState } from "react";
+import BattlefieldCanvas, { type BattlefieldPlacement } from "./game/rendering/BattlefieldCanvas";
 
-import { HUD } from "./components/HUD";
-import { GameCanvas } from "./components/GameCanvas";
-import { TowerTray } from "./components/TowerTray";
-import { UpgradePanel } from "./components/UpgradePanel";
-import { MainMenu } from "./components/MainMenu";
-import { MapSelectModal } from "./components/MapSelectModal";
-import { TowerAlmanac } from "./components/TowerAlmanac";
-import { AchievementsModal } from "./components/AchievementsModal";
-import { ChallengesModal } from "./components/ChallengesModal";
-import { SettingsModal } from "./components/SettingsModal";
-import { GameOverModal } from "./components/GameOverModal";
-import { TowerUpgradesModal } from "./components/TowerUpgradesModal";
-import { CosmeticsModal } from "./components/CosmeticsModal";
-import { SpecialistSelectModal } from "./components/SpecialistSelectModal";
-import { SkillTreeModal } from "./components/SkillTreeModal";
-import { WaveWarningBanner } from "./components/WaveWarningBanner";
+type TowerOption = {
+  id: string;
+  name: string;
+  role: string;
+  cost: number;
+  key: string;
+  accent: "cyan" | "amber";
+};
+
+const TOWER_OPTIONS: TowerOption[] = [
+  { id: "arc-lance", name: "Arc Lance", role: "Precision / single target", cost: 180, key: "01", accent: "cyan" },
+  { id: "breach-mortar", name: "Breach Mortar", role: "Area damage / slow cadence", cost: 260, key: "02", accent: "amber" },
+];
+
+const INITIAL_CREDITS = 650;
+
+function Icon({ name }: { name: "pause" | "play" | "settings" | "target" | "layers" | "crosshair" }) {
+  const paths: Record<typeof name, React.ReactNode> = {
+    pause: <><path d="M8 5v14M16 5v14" /></>,
+    play: <path d="m8 5 12 7-12 7z" />,
+    settings: <><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z" /><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.6a8 8 0 0 1-1.5.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.5-.9l-1.7.6-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.8l-1.4-1.1 1.4-2.4 1.7.6a8 8 0 0 1 1.5-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.5.9l1.7-.6 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.7Z" /></>,
+    target: <><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="3" /><path d="M12 1.5v4M22.5 12h-4M12 22.5v-4M1.5 12h4" /></>,
+    layers: <><path d="m12 3 9 5-9 5-9-5 9-5Z" /><path d="m3 12 9 5 9-5M3 16l9 5 9-5" /></>,
+    crosshair: <><circle cx="12" cy="12" r="7.5" /><path d="M12 1v4M12 19v4M1 12h4M19 12h4" /></>,
+  };
+  return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
+}
 
 export default function App() {
-  const [profile, setProfile] = useState(() => loadPlayerProfile());
-  const [settings, setSettings] = useState<GameSettings>(() => loadGameSettings());
-  const profileRef = useRef(profile);
-  profileRef.current = profile;
+  const [credits] = useState(INITIAL_CREDITS);
+  const [draggingTowerId, setDraggingTowerId] = useState<string | null>(null);
+  const [placements, setPlacements] = useState<BattlefieldPlacement[]>([]);
+  const [selectedPlacement, setSelectedPlacement] = useState<string | null>(null);
 
-  const [screen, setScreen] = useState<"menu" | "playing">("menu");
-  const [modal, setModal] = useState<
-    | "map_select" | "specialists" | "research" | "knowledge" | "cosmetics"
-    | "almanac" | "achievements" | "challenges" | "settings" | "game_over" | null
-  >(null);
+  const handlePlacement = useCallback((towerId: string, x: number, y: number) => {
+    const id = `prototype-${Date.now()}-${placements.length}`;
+    setPlacements((current) => [...current, { id, towerId, x, y }]);
+    setSelectedPlacement(id);
+    setDraggingTowerId(null);
+  }, [placements.length]);
 
-  const [currentMap, setCurrentMap] = useState<MapDefinition>(MAPS_DATA[0]);
-  const [difficulty, setDifficulty] = useState<DifficultyConfig>(DIFFICULTIES.easy);
-  const [activeChallenge, setActiveChallenge] = useState<GameChallenge | null>(null);
-
-  const simulationRef = useRef<GameSimulation | null>(null);
-  const snapshotRef = useRef<SimulationSnapshot | null>(null);
-  const dpsHistoryRef = useRef<Array<{ time: number; towerId: string; amount: number }>>([]);
-  const lastDpsUpdateRef = useRef(0);
-  const runStatsRef = useRef({
-    enemiesPopped: 0,
-    goldEarned: 0,
-    hasUnlockedT6: false,
-    earnedCommanderCash: 0,
-  });
-
-  // These React values are read-only projections of the authoritative simulation snapshot.
-  const [round, setRound] = useState(1);
-  const [lives, setLives] = useState(150);
-  const [cash, setCash] = useState(850);
-  const [isWaveActive, setIsWaveActive] = useState(false);
-  const [isFreeplay, setIsFreeplay] = useState(false);
-  const [isPaused, setIsPaused] = useState(false);
-  const [placedTowers, setPlacedTowers] = useState<PlacedTower[]>([]);
-  const [activeEnemies, setActiveEnemies] = useState<ReturnType<typeof toPresentationState>["enemies"]>([]);
-  const [activeProjectiles, setActiveProjectiles] = useState<ReturnType<typeof toPresentationState>["projectiles"]>([]);
-
-  const [gameSpeed, setGameSpeed] = useState(1);
-  const [autoStartWave, setAutoStartWave] = useState(false);
-  const [selectedTowerId, setSelectedTowerId] = useState<string | null>(null);
-  const [towerDefToPlace, setTowerDefToPlace] = useState<TowerDefinition | null>(null);
-  const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
-  const [totalDps, setTotalDps] = useState(0);
-  const [towerDpsMap, setTowerDpsMap] = useState<Record<string, number>>({});
-  const [warningBannerRound, setWarningBannerRound] = useState<number | null>(1);
-
-  const syncSnapshot = useCallback((snapshot: SimulationSnapshot) => {
-    snapshotRef.current = snapshot;
-    const presentation = toPresentationState(snapshot);
-    setRound(snapshot.round);
-    setLives(snapshot.lives);
-    setCash(snapshot.cash);
-    setIsWaveActive(snapshot.waveActive);
-    setIsPaused(snapshot.paused);
-    setPlacedTowers(presentation.towers);
-    setActiveEnemies(presentation.enemies);
-    setActiveProjectiles(presentation.projectiles);
-  }, []);
-
-  const dispatch = useCallback((command: SimulationCommand) => {
-    const simulation = simulationRef.current;
-    if (!simulation) return { accepted: false, reason: "No active simulation", events: [] as readonly SimulationEvent[] };
-    const result = simulation.dispatch(command);
-    if (result.accepted) syncSnapshot(simulation.getSnapshot());
-    return result;
-  }, [syncSnapshot]);
-
-  const handleStartGame = (map: MapDefinition, diff: DifficultyConfig, challenge?: GameChallenge) => {
-    const startingCash = challenge ? challenge.startingCash : diff.startingCash;
-    const simulation = new GameSimulation({
-      map,
-      difficulty: diff.id,
-      startingCash,
-      startingLives: diff.startingLives,
-      seed: Math.floor(Math.random() * 2_147_483_647) + 1,
-      towerXp: profileRef.current.towerXp,
-    });
-    simulationRef.current = simulation;
-    dpsHistoryRef.current = [];
-    runStatsRef.current = { enemiesPopped: 0, goldEarned: 0, hasUnlockedT6: false, earnedCommanderCash: 0 };
-    setCurrentMap(map);
-    setDifficulty(diff);
-    setActiveChallenge(challenge ?? null);
-    setIsFreeplay(false);
-    setGameSpeed(1);
-    setTotalDps(0);
-    setTowerDpsMap({});
-    setSelectedTowerId(null);
-    setTowerDefToPlace(null);
-    setDragPos(null);
-    setWarningBannerRound(1);
-    syncSnapshot(simulation.getSnapshot());
-    setModal(null);
-    setScreen("playing");
-  };
-
-  const handleStartNextWave = useCallback(() => {
-    const result = dispatch({ type: "start-wave" });
-    if (!result.accepted) return;
-    sound.playClick();
-    const currentRound = snapshotRef.current?.round ?? 1;
-    if ([40, 60, 80, 100].includes(currentRound)) sound.playBossSpawn();
-    if ([1, 3, 12, 14, 20, 40, 60, 80, 81, 100].includes(currentRound)) setWarningBannerRound(currentRound);
-  }, [dispatch]);
-
-  const handleTogglePause = useCallback(() => {
-    const paused = snapshotRef.current?.paused ?? false;
-    dispatch({ type: "set-paused", paused: !paused });
-  }, [dispatch]);
-
-  const handlePlaceTower = useCallback((x: number, y: number) => {
-    if (!towerDefToPlace) return;
-    const result = dispatch({ type: "place-tower", towerDefId: towerDefToPlace.id, x, y });
-    if (!result.accepted) return;
-    const placed = result.events.find((event) => event.type === "tower-placed");
-    if (placed?.type === "tower-placed") {
-      setSelectedTowerId(placed.towerId);
-      sound.playUpgrade();
-    }
-    setTowerDefToPlace(null);
-    setDragPos(null);
-  }, [dispatch, towerDefToPlace]);
-
-  const handleUpgradePath = useCallback((path: 0 | 1 | 2) => {
-    if (!selectedTowerId) return;
-    const result = dispatch({ type: "upgrade-tower", towerId: selectedTowerId, path });
-    if (result.accepted) sound.playUpgrade();
-  }, [dispatch, selectedTowerId]);
-
-  const handleUpgradeTier6 = useCallback(() => {
-    if (!selectedTowerId) return;
-    const result = dispatch({ type: "upgrade-tier6", towerId: selectedTowerId });
-    if (result.accepted) {
-      runStatsRef.current.hasUnlockedT6 = true;
-      sound.playUpgrade();
-    }
-  }, [dispatch, selectedTowerId]);
-
-  const handleTriggerActiveAbility = useCallback(() => {
-    if (!selectedTowerId) return;
-    const result = dispatch({ type: "trigger-active-ability", towerId: selectedTowerId });
-    if (result.accepted) sound.playAbility();
-  }, [dispatch, selectedTowerId]);
-
-  const handleTriggerT6Ability = useCallback(() => {
-    if (!selectedTowerId) return;
-    const result = dispatch({ type: "trigger-tier6-ability", towerId: selectedTowerId });
-    if (result.accepted) sound.playAbility();
-  }, [dispatch, selectedTowerId]);
-
-  const handleSellTower = useCallback(() => {
-    if (!selectedTowerId) return;
-    const result = dispatch({ type: "sell-tower", towerId: selectedTowerId });
-    if (result.accepted) {
-      setSelectedTowerId(null);
-      sound.playCoin();
-    }
-  }, [dispatch, selectedTowerId]);
-
-  const handleChangePriority = useCallback((priority: TargetPriority) => {
-    if (!selectedTowerId) return;
-    dispatch({ type: "set-target-priority", towerId: selectedTowerId, priority });
-  }, [dispatch, selectedTowerId]);
-
-  const handleNavigateTower = useCallback((direction: "prev" | "next") => {
-    if (placedTowers.length === 0) return;
-    const index = selectedTowerId ? placedTowers.findIndex((tower) => tower.id === selectedTowerId) : -1;
-    const next = direction === "next"
-      ? (index + 1 >= placedTowers.length ? 0 : index + 1)
-      : (index - 1 < 0 ? placedTowers.length - 1 : index - 1);
-    setSelectedTowerId(placedTowers[next]?.id ?? null);
-  }, [placedTowers, selectedTowerId]);
-
-  const handleContinueFreeplay = useCallback(() => {
-    const result = dispatch({ type: "continue-freeplay" });
-    if (!result.accepted) return;
-    setIsFreeplay(true);
-    setModal(null);
-    window.setTimeout(() => {
-      dispatch({ type: "start-wave" });
-    }, 450);
-  }, [dispatch]);
-
-  const processEvents = useCallback((events: readonly SimulationEvent[], snapshot: SimulationSnapshot) => {
-    const now = performance.now();
-    for (const event of events) {
-      if (event.type === "enemy-killed") {
-        runStatsRef.current.enemiesPopped += 1;
-        runStatsRef.current.goldEarned += event.reward;
-        sound.playPop();
-      } else if (event.type === "enemy-leaked") {
-        // Leak feedback is represented by the authoritative lives counter.
-      } else if (event.type === "damage-dealt") {
-        dpsHistoryRef.current.push({ time: now, towerId: event.sourceTowerId, amount: event.amount });
-      } else if (event.type === "ability-used") {
-        runStatsRef.current.goldEarned += event.cashGranted;
-      } else if (event.type === "tower-xp-earned") {
-        const updated = addCombatXpToTowers(profileRef.current, { [event.towerDefId]: event.amount });
-        profileRef.current = updated;
-        setProfile(updated);
-      } else if (event.type === "boss-phase-changed") {
-        sound.playBossSpawn();
-      } else if (event.type === "wave-completed") {
-        runStatsRef.current.goldEarned += event.bonus;
-        sound.playCoin();
-
-        if (autoStartWave) {
-          window.setTimeout(() => {
-            if (simulationRef.current?.getSnapshot().status === "playing") dispatch({ type: "start-wave" });
-          }, 1400);
-        }
-      } else if (event.type === "game-over") {
-        const { updatedProfile, commanderCashEarned } = recordGameStats(profileRef.current, {
-          won: event.result === "victory",
-          roundReached: event.round,
-          enemiesPopped: runStatsRef.current.enemiesPopped,
-          goldEarned: runStatsRef.current.goldEarned,
-          mapId: currentMap.id,
-          difficulty: difficulty.id,
-          tier6Unlocked: runStatsRef.current.hasUnlockedT6,
-        });
-        profileRef.current = updatedProfile;
-        runStatsRef.current.earnedCommanderCash = commanderCashEarned;
-        setProfile(updatedProfile);
-        setModal("game_over");
-      }
-    }
-
-    if (now - lastDpsUpdateRef.current >= 200) {
-      lastDpsUpdateRef.current = now;
-      dpsHistoryRef.current = dpsHistoryRef.current.filter((entry) => now - entry.time <= 1000);
-      const totals: Record<string, number> = {};
-      let total = 0;
-      for (const entry of dpsHistoryRef.current) {
-        totals[entry.towerId] = (totals[entry.towerId] ?? 0) + entry.amount;
-        total += entry.amount;
-      }
-      setTowerDpsMap(totals);
-      setTotalDps(total);
-    }
-  }, [autoStartWave, currentMap.id, difficulty.id, dispatch]);
-
-  // Fixed-step simulation scheduler. Render cadence and game outcomes are independent.
-  useEffect(() => {
-    if (screen !== "playing" || !simulationRef.current) return;
-    let frameId = 0;
-    let lastTime = 0;
-    let accumulator = 0;
-    let running = true;
-
-    const frame = (timestamp: number) => {
-      if (!running) return;
-      if (lastTime === 0) lastTime = timestamp;
-      const elapsed = Math.min(0.25, Math.max(0, (timestamp - lastTime) / 1000));
-      lastTime = timestamp;
-
-      const simulation = simulationRef.current;
-      const current = snapshotRef.current;
-      if (simulation && current && !current.paused && current.status === "playing") {
-        accumulator += elapsed * gameSpeed;
-        const ticks = Math.min(60, Math.floor(accumulator * 60));
-        if (ticks > 0) {
-          accumulator -= ticks / 60;
-          const result = simulation.advance(ticks);
-          processEvents(result.events, result.snapshot);
-          syncSnapshot(result.snapshot);
-        }
-      } else {
-        accumulator = 0;
-      }
-
-      frameId = requestAnimationFrame(frame);
-    };
-
-    frameId = requestAnimationFrame(frame);
-    return () => {
-      running = false;
-      cancelAnimationFrame(frameId);
-    };
-  }, [screen, gameSpeed, processEvents, syncSnapshot]);
-
-  useEffect(() => {
-    sound.setVolume(settings.sfxVolume);
-    sound.setMuted(settings.isMuted);
-    saveGameSettings(settings);
-  }, [settings]);
-
-  useEffect(() => {
-    savePlayerProfile(profile);
-  }, [profile]);
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (screen !== "playing") return;
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
-
-      if (event.code === "Space") {
-        event.preventDefault();
-        if (!isWaveActive) handleStartNextWave();
-        else handleTogglePause();
-      } else if (event.code === "Escape") {
-        setSelectedTowerId(null);
-        setTowerDefToPlace(null);
-        setDragPos(null);
-      } else if (event.code === "Backspace" || event.code === "Delete") {
-        if (selectedTowerId) handleSellTower();
-      } else if (event.key === "," || event.key === "<") {
-        handleNavigateTower("prev");
-      } else if (event.key === "." || event.key === ">") {
-        handleNavigateTower("next");
-      } else if (event.key >= "1" && event.key <= "9") {
-        const index = Number.parseInt(event.key, 10) - 1;
-        if (TOWERS_DATA[index]) {
-          setTowerDefToPlace(TOWERS_DATA[index]);
-          setSelectedTowerId(null);
-        }
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [screen, isWaveActive, selectedTowerId, handleStartNextWave, handleTogglePause, handleSellTower, handleNavigateTower]);
-
-  const selectedPlacedTower = placedTowers.find((tower) => tower.id === selectedTowerId) ?? null;
-  const activeSpecialistDef = null;
-  const placedSpecialist = null;
+  const selected = placements.find((item) => item.id === selectedPlacement);
+  const selectedDefinition = TOWER_OPTIONS.find((item) => item.id === selected?.towerId);
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-stone-950 font-sans flex flex-col">
-      {/* 1. Main Menu View */}
-      {screen === 'menu' && (
-        <MainMenu
-          profile={profile}
-          onPlayClick={() => setModal('map_select')}
-          onSpecialistsClick={() => setModal('specialists')}
-          onResearchClick={() => setModal('research')}
-          onKnowledgeClick={() => setModal('knowledge')}
-          onCosmeticsClick={() => setModal('cosmetics')}
-          onAlmanacClick={() => setModal('almanac')}
-          onAchievementsClick={() => setModal('achievements')}
-          onChallengesClick={() => setModal('challenges')}
-          onSettingsClick={() => setModal('settings')}
-        />
-      )}
-
-      {/* 2. Active Game View */}
-      {screen === 'playing' && (
-        <div className="flex-1 flex flex-col h-full overflow-hidden relative">
-          <HUD
-            lives={lives}
-            cash={cash}
-            commanderCash={profile.commanderCash}
-            totalDps={totalDps}
-            round={round}
-            maxRounds={difficulty.maxRounds}
-            isFreeplay={isFreeplay}
-            difficulty={difficulty}
-            isWaveActive={isWaveActive}
-            isPaused={isPaused}
-            gameSpeed={gameSpeed}
-            autoStartWave={autoStartWave}
-            onTogglePlay={handleTogglePause}
-            onToggleSpeed={() => setGameSpeed((s) => (s === 1 ? 2 : s === 2 ? 4 : 1))}
-            onToggleAutoStart={() => setAutoStartWave((a) => !a)}
-            onOpenMenu={() => setScreen('menu')}
-            onStartNextWave={handleStartNextWave}
-            onOpenKnowledgeTree={() => setModal('knowledge')}
-          />
-
-          {/* Tactical Warning Banner for Milestone Rounds */}
-          {warningBannerRound !== null && (
-            <WaveWarningBanner
-              round={warningBannerRound}
-              onDismiss={() => setWarningBannerRound(null)}
-            />
-          )}
-
-          <div className="flex-1 flex flex-col lg:flex-row relative overflow-hidden">
-            {/* Left 80%: Strategic Battlefield Canvas */}
-            <div
-              className="w-full lg:w-[78%] xl:w-[80%] h-full relative flex items-center justify-center p-2 bg-stone-950 overflow-hidden"
-            >
-              <GameCanvas
-                map={currentMap}
-                towers={placedTowers}
-                specialist={null}
-                enemies={activeEnemies}
-                projectiles={activeProjectiles}
-                selectedTowerId={selectedTowerId}
-                draggingTower={towerDefToPlace}
-                draggingSpecialist={false}
-                dragPos={dragPos}
-                onSelectTower={(tower) => {
-                  setSelectedTowerId(tower?.id ?? null);
-                  setTowerDefToPlace(null);
-                }}
-                onDoubleClickTower={(tower) => setSelectedTowerId(tower.id)}
-                onSelectSpecialist={() => undefined}
-                onPlaceTower={handlePlaceTower}
-                onPlaceSpecialist={() => undefined}
-                onCanvasMouseMove={(x, y) => setDragPos({ x, y })}
-              />            </div>
-
-            {/* Right 20%: Integrated Tower Command Dock (Switches cleanly between Tower Shop & Upgrade Inspector) */}
-            <div className="w-full lg:w-[22%] xl:w-[20%] h-full bg-stone-900 border-l border-stone-800 flex flex-col overflow-hidden relative shadow-2xl z-10">
-              {selectedPlacedTower ? (
-                <UpgradePanel
-                  tower={selectedPlacedTower}
-                  allPlacedTowers={placedTowers}
-                  profile={profile}
-                  currentCash={cash}
-                  costMultiplier={difficulty.costMultiplier}
-                  realtimeDps={towerDpsMap[selectedPlacedTower.id] || 0}
-                  onClose={() => setSelectedTowerId(null)}
-                  onUpgradePath={handleUpgradePath}
-                  onUpgradeTier6={handleUpgradeTier6}
-                  onSellTower={handleSellTower}
-                  onChangeTargetPriority={handleChangePriority}
-                  onTriggerActiveAbility={handleTriggerActiveAbility}
-                  onTriggerT6Ability={handleTriggerT6Ability}
-                  onNavigateTower={handleNavigateTower}
-                  onOpenResearchLab={() => setModal('research')}
-                />
-              ) : (
-                <TowerTray
-                  currentCash={cash}
-                  costMultiplier={difficulty.costMultiplier}
-                  selectedTowerDef={towerDefToPlace}
-                  selectedTower={selectedPlacedTower}
-                  placedTowers={placedTowers}
-                  specialistDef={null}
-                  placedSpecialist={null}
-                  onSelectTowerToPlace={(def) => {
-                    setTowerDefToPlace(def);
-                                setSelectedTowerId(null);
-                    sound.playClick();
-                  }}
-                  onSelectSpecialistToPlace={() => undefined}
-                  onOpenUpgradeMenu={() => setModal('research')}
-                  onNavigateTower={handleNavigateTower}
-                  onOpenResearchTree={() => setModal('research')}
-                />
-              )}
-            </div>
-          </div>
+    <main className="game-shell">
+      <header className="topbar">
+        <a className="brand" href="#" aria-label="Tower Bastion home">
+          <span className="brand-mark"><span /></span>
+          <span className="brand-copy"><strong>TOWER BASTION</strong><small>DEFENSE NETWORK</small></span>
+        </a>
+        <div className="topbar-center">
+          <span className="system-status"><i /> SYSTEM ONLINE</span>
+          <span className="topbar-divider" />
+          <span className="sector-label">SECTOR 07 <b>/</b> OUTER RING</span>
         </div>
-      )}
+        <div className="topbar-actions">
+          <button className="icon-button" aria-label="Settings"><Icon name="settings" /></button>
+          <span className="profile-chip"><span className="profile-dot">F</span><span>COMMAND</span></span>
+        </div>
+      </header>
 
-      {/* Modals */}
-      {modal === 'map_select' && (
-        <MapSelectModal
-          onClose={() => setModal(null)}
-          onStartGame={(map, diff) => handleStartGame(map, diff)}
-        />
-      )}
+      <section className="commandbar" aria-label="Run status">
+        <div className="command-stat command-stat-wave"><span className="stat-label">WAVE</span><strong>01</strong><span className="stat-divider">/</span><span className="stat-muted">100</span></div>
+        <div className="command-stat"><span className="stat-icon health-icon">+</span><span className="stat-label">CORE INTEGRITY</span><strong>100<span className="stat-unit">%</span></strong></div>
+        <div className="command-stat"><span className="stat-icon credit-icon">◈</span><span className="stat-label">CREDITS</span><strong>{credits.toLocaleString("en-US")}</strong></div>
+        <div className="command-spacer" />
+        <div className="wave-state"><span className="wave-state-dot" /> DEPLOYMENT PHASE</div>
+        <button className="launch-button" disabled><Icon name="play" /> LAUNCH WAVE</button>
+      </section>
 
-      {modal === 'specialists' && (
-        <SpecialistSelectModal
-          profile={profile}
-          onUpdateProfile={(p) => setProfile(p)}
-          onClose={() => setModal(null)}
-        />
-      )}
+      <section className="battle-layout">
+        <aside className="tower-dock">
+          <div className="panel-heading"><span className="eyebrow">ARSENAL</span><span className="panel-index">02 UNITS</span></div>
+          <div className="dock-intro">FIELD<br />CONSTRUCTS</div>
+          <div className="tower-list">
+            {TOWER_OPTIONS.map((tower) => (
+              <button
+                className={`tower-card ${tower.accent}`}
+                key={tower.id}
+                draggable
+                onDragStart={(event) => {
+                  setDraggingTowerId(tower.id);
+                  event.dataTransfer.effectAllowed = "copy";
+                  event.dataTransfer.setData("text/tower-id", tower.id);
+                }}
+                onDragEnd={() => setDraggingTowerId(null)}
+                onClick={() => setDraggingTowerId(tower.id)}
+              >
+                <span className="tower-card-top"><span className="tower-number">{tower.key}</span><span className="tower-cost">{tower.cost} CR</span></span>
+                <span className="tower-glyph"><span className="glyph-core" /><span className="glyph-ring" /></span>
+                <strong>{tower.name}</strong>
+                <small>{tower.role}</small>
+                <span className="drag-hint">DRAG TO DEPLOY <span>↗</span></span>
+              </button>
+            ))}
+          </div>
+          <div className="dock-footer"><Icon name="layers" /><span>PLACEMENT PROTOTYPE</span></div>
+        </aside>
 
-      {modal === 'research' && (
-        <TowerUpgradesModal profile={profile} onClose={() => setModal(null)} />
-      )}
+        <section className="battlefield-column">
+          <div className="battlefield-heading">
+            <div><span className="eyebrow">TACTICAL OVERVIEW</span><h1>OUTER RING <span>·</span> FRONTLINE</h1></div>
+            <div className="map-coordinates"><span>GRID</span> X: 00-24 <b>/</b> Y: 00-15</div>
+          </div>
+          <div className="battlefield-frame">
+            <div className="frame-corner corner-tl" /><div className="frame-corner corner-tr" />
+            <div className="frame-corner corner-bl" /><div className="frame-corner corner-br" />
+            <BattlefieldCanvas
+              placements={placements}
+              draggingTowerId={draggingTowerId}
+              selectedPlacementId={selectedPlacement}
+              onPlaceTower={handlePlacement}
+              onSelectPlacement={setSelectedPlacement}
+            />
+            <div className="canvas-overlay canvas-overlay-top"><span>LIVE FEED <i /></span><span>SIMULATION STANDBY</span></div>
+            <div className="canvas-overlay canvas-overlay-bottom"><span>DEPLOYMENT ZONE <b>ACTIVE</b></span><span>DRAG UNIT TO POSITION</span></div>
+          </div>
+          <div className="battlefield-legend">
+            <span><i className="legend-route" /> ENEMY ROUTE</span>
+            <span><i className="legend-deploy" /> DEPLOYMENT AREA</span>
+            <span><i className="legend-tower" /> FRIENDLY UNIT</span>
+            <span className="legend-scale">FIELD SCALE <b>1:1 LOGICAL</b></span>
+          </div>
+        </section>
 
-      {modal === 'knowledge' && (
-        <SkillTreeModal
-          profile={profile}
-          onUpdateProfile={(p) => {
-            setProfile(p);
-            savePlayerProfile(p);
-          }}
-          onClose={() => setModal(null)}
-        />
-      )}
+        <aside className="inspector">
+          <div className="panel-heading"><span className="eyebrow">UNIT INSPECTOR</span><span className="panel-index">SYS. 03</span></div>
+          {selected && selectedDefinition ? (
+            <div className="inspector-content">
+              <div className="inspector-visual"><span className="inspector-visual-core" /><span className="inspector-visual-ring" /></div>
+              <span className="eyebrow">DEPLOYED CONSTRUCT</span>
+              <h2>{selectedDefinition.name}</h2>
+              <p>{selectedDefinition.role}</p>
+              <div className="inspector-rule" />
+              <div className="inspector-row"><span>GRID POSITION</span><strong>{Math.round(selected.x)} / {Math.round(selected.y)}</strong></div>
+              <div className="inspector-row"><span>STATUS</span><strong className="status-ready">PLACED</strong></div>
+              <div className="inspector-note">Combat systems are not connected in this shell milestone.</div>
+            </div>
+          ) : (
+            <div className="inspector-empty">
+              <div className="empty-reticle"><Icon name="crosshair" /></div>
+              <strong>NO UNIT SELECTED</strong>
+              <p>Select a deployed construct to inspect its field data.</p>
+            </div>
+          )}
+          <div className="inspector-bottom"><span>COMMAND LINK</span><span><i /> STABLE</span></div>
+        </aside>
+      </section>
 
-      {modal === 'cosmetics' && (
-        <CosmeticsModal
-          profile={profile}
-          onUpdateProfile={(p) => setProfile(p)}
-          onClose={() => setModal(null)}
-        />
-      )}
-
-      {modal === 'almanac' && <TowerAlmanac onClose={() => setModal(null)} />}
-
-      {modal === 'achievements' && (
-        <AchievementsModal profile={profile} onClose={() => setModal(null)} />
-      )}
-
-      {modal === 'challenges' && (
-        <ChallengesModal
-          onClose={() => setModal(null)}
-          onStartChallenge={(ch, map, diff) => handleStartGame(map, diff, ch)}
-        />
-      )}
-
-      {modal === 'settings' && (
-        <SettingsModal
-          profile={profile}
-          settings={settings}
-          onUpdateSettings={(newS) => setSettings(newS)}
-          onClose={() => setModal(null)}
-        />
-      )}
-
-      {modal === 'game_over' && (
-        <GameOverModal
-          isVictory={lives > 0}
-          roundReached={round}
-          enemiesPopped={runStatsRef.current.enemiesPopped}
-          goldEarned={runStatsRef.current.goldEarned}
-          commanderCashEarned={runStatsRef.current.earnedCommanderCash}
-          canEnterFreeplay={lives > 0}
-          isAlreadyFreeplay={isFreeplay}
-          onContinueFreeplay={handleContinueFreeplay}
-          onRestartGame={() => handleStartGame(currentMap, difficulty, activeChallenge || undefined)}
-          onReturnToMenu={() => {
-            setModal(null);
-            setScreen('menu');
-          }}
-        />
-      )}
-    </div>
+      <footer className="footerbar">
+        <div><span className="footer-key">F1</span> FIELD MANUAL <span className="footer-sep" /> <span className="footer-key">ESC</span> CANCEL PLACEMENT</div>
+        <div className="footer-build">TB / V0.1 FOUNDATION <span>BUILD 001</span></div>
+      </footer>
+    </main>
   );
 }
