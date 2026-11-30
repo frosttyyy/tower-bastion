@@ -6,6 +6,7 @@ on:
     paths:
       - "src/**"
       - "tests/**"
+      - "scripts/**"
       - "public/**"
       - "package.json"
       - "bun.lock"
@@ -16,6 +17,8 @@ on:
     branches: [main]
     paths:
       - "src/**"
+      - "tests/**"
+      - "scripts/**"
       - "public/**"
       - "package.json"
       - "bun.lock"
@@ -42,3 +45,5 @@ jobs:
         run: bun run lint
       - name: Production build
         run: bun run build
+      - name: Production server smoke test
+        run: node scripts/smoke-test.mjs
