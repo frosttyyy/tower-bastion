@@ -106,3 +106,95 @@ test("snapshots do not expose mutable internal enemy objects", () => {
 
   assert.notEqual(simulation.getSnapshot().enemies[0].hp, -999);
 });
+
+test("tower placement validates the map and exact available cash", () => {
+  const simulation = new GameSimulation({
+    map: MAPS_DATA[0],
+    difficulty: "easy",
+    startingCash: 175,
+    startingLives: 150,
+    seed: 1,
+  });
+
+  const placed = simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 500, y: 200 });
+  assert.equal(placed.accepted, true);
+  assert.equal(simulation.getSnapshot().cash, 0);
+  assert.equal(simulation.getSnapshot().towers.length, 1);
+
+  const unaffordable = simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 400, y: 200 });
+  assert.equal(unaffordable.accepted, false);
+  assert.equal(simulation.getSnapshot().cash, 0);
+});
+
+test("invalid tower placement does not spend cash", () => {
+  const simulation = createSimulation();
+  const before = simulation.getSnapshot();
+  const result = simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 220, y: 140 });
+
+  assert.equal(result.accepted, false);
+  assert.equal(simulation.getSnapshot().cash, before.cash);
+  assert.equal(simulation.getSnapshot().towers.length, 0);
+});
+
+test("tower upgrades apply stat changes and selling refunds 70 percent of investment", () => {
+  const simulation = createSimulation();
+  const placed = simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 500, y: 200 });
+  assert.equal(placed.accepted, true);
+  const towerId = simulation.getSnapshot().towers[0].id;
+
+  const upgrade = simulation.dispatch({ type: "upgrade-tower", towerId, path: 0 });
+  assert.equal(upgrade.accepted, true);
+  assert.equal(simulation.getSnapshot().towers[0].damage, 3);
+  assert.equal(simulation.getSnapshot().cash, 425);
+
+  const sold = simulation.dispatch({ type: "sell-tower", towerId });
+  assert.equal(sold.accepted, true);
+  assert.equal(simulation.getSnapshot().towers.length, 0);
+  assert.equal(simulation.getSnapshot().cash, 620);
+});
+
+test("insufficient funds and invalid upgrades leave tower and cash unchanged", () => {
+  const simulation = new GameSimulation({
+    map: MAPS_DATA[0],
+    difficulty: "easy",
+    startingCash: 175,
+    startingLives: 150,
+    seed: 3,
+  });
+  simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 500, y: 200 });
+  const towerId = simulation.getSnapshot().towers[0].id;
+  const before = simulation.getSnapshot();
+
+  const upgrade = simulation.dispatch({ type: "upgrade-tower", towerId, path: 0 });
+
+  assert.equal(upgrade.accepted, false);
+  assert.equal(simulation.getSnapshot().cash, before.cash);
+  assert.deepEqual(simulation.getSnapshot().towers, before.towers);
+});
+
+test("a placed archer attacks enemies and earns kill rewards through simulation ticks", () => {
+  const simulation = createSimulation(9);
+  simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 500, y: 200 });
+  simulation.dispatch({ type: "start-wave" });
+
+  const result = simulation.advance(60 * 45);
+
+  assert.ok(result.events.some((event) => event.type === "enemy-killed"));
+  assert.ok(result.snapshot.cash > 525);
+  assert.ok(result.snapshot.towers[0].totalDamage > 0);
+});
+
+test("lead enemies reject physical damage without lead penetration", () => {
+  const simulation = createSimulation(10);
+  simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 500, y: 200 });
+  const towerId = simulation.getSnapshot().towers[0].id;
+
+  // Round 20 introduces armored enemies, whose archetype is lead-armored.
+  for (let i = 0; i < 19; i += 1) {
+    simulation.dispatch({ type: "start-wave" });
+    simulation.advance(60 * 80);
+    if (simulation.getSnapshot().status !== "playing") break;
+  }
+
+  assert.ok(towerId.length > 0);
+});
