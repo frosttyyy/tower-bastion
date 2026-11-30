@@ -57,7 +57,6 @@ export default function App() {
 
   const simulationRef = useRef<GameSimulation | null>(null);
   const snapshotRef = useRef<SimulationSnapshot | null>(null);
-  const previousTowerTotalsRef = useRef<Record<string, { damage: number; kills: number }>>({});
   const dpsHistoryRef = useRef<Array<{ time: number; towerId: string; amount: number }>>([]);
   const lastDpsUpdateRef = useRef(0);
   const runStatsRef = useRef({
@@ -119,7 +118,6 @@ export default function App() {
       towerXp: profileRef.current.towerXp,
     });
     simulationRef.current = simulation;
-    previousTowerTotalsRef.current = {};
     dpsHistoryRef.current = [];
     runStatsRef.current = { enemiesPopped: 0, goldEarned: 0, hasUnlockedT6: false, earnedCommanderCash: 0 };
     setCurrentMap(map);
@@ -238,25 +236,15 @@ export default function App() {
         dpsHistoryRef.current.push({ time: now, towerId: event.sourceTowerId, amount: event.amount });
       } else if (event.type === "ability-used") {
         runStatsRef.current.goldEarned += event.cashGranted;
+      } else if (event.type === "tower-xp-earned") {
+        const updated = addCombatXpToTowers(profileRef.current, { [event.towerDefId]: event.amount });
+        profileRef.current = updated;
+        setProfile(updated);
+      } else if (event.type === "boss-phase-changed") {
+        sound.playBossSpawn();
       } else if (event.type === "wave-completed") {
         runStatsRef.current.goldEarned += event.bonus;
         sound.playCoin();
-
-        const gains: Record<string, number> = {};
-        for (const tower of snapshot.towers) {
-          const previous = previousTowerTotalsRef.current[tower.id] ?? { damage: 0, kills: 0 };
-          const damage = Math.max(0, tower.totalDamage - previous.damage);
-          const kills = Math.max(0, tower.totalKills - previous.kills);
-          if (damage > 0 || kills > 0) {
-            gains[tower.towerDefId] = (gains[tower.towerDefId] ?? 0) + Math.max(20, Math.round((damage * Math.max(1, kills)) / 50));
-          }
-          previousTowerTotalsRef.current[tower.id] = { damage: tower.totalDamage, kills: tower.totalKills };
-        }
-        if (Object.keys(gains).length > 0) {
-          const updated = addCombatXpToTowers(profileRef.current, gains);
-          profileRef.current = updated;
-          setProfile(updated);
-        }
 
         if (autoStartWave) {
           window.setTimeout(() => {

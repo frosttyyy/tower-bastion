@@ -87,6 +87,8 @@ export interface SimulationTower {
   readonly totalCostInvested: number;
   readonly totalDamage: number;
   readonly totalKills: number;
+  readonly roundDamage: number;
+  readonly roundKills: number;
   readonly nextAttackTick: number;
   readonly abilityReadyTick: number;
   readonly tier6ReadyTick: number;
@@ -173,6 +175,7 @@ export type SimulationEvent =
   | { readonly type: "tower-upgraded"; readonly towerId: string; readonly path: number; readonly tier: number; readonly cost: number }
   | { readonly type: "ability-used"; readonly towerId: string; readonly ability: "active" | "tier6"; readonly cashGranted: number }
   | { readonly type: "damage-dealt"; readonly sourceTowerId: string; readonly amount: number }
+  | { readonly type: "tower-xp-earned"; readonly towerDefId: string; readonly amount: number; readonly totalXp: number }
   | { readonly type: "boss-phase-changed"; readonly enemyId: string; readonly phase: 2 | 3; readonly hpRatio: number }
   | { readonly type: "wave-completed"; readonly round: number; readonly bonus: number }
   | { readonly type: "game-over"; readonly result: "victory" | "defeat"; readonly round: number };
@@ -283,6 +286,7 @@ export class GameSimulation {
   private round = 1;
   private cash: number;
   private lives: number;
+  private readonly towerXp: Record<string, number>;
   private paused = false;
   private waveActive = false;
   private status: SimulationStatus = "playing";
@@ -302,6 +306,7 @@ export class GameSimulation {
     this.paths = config.map.lanes.map((lane) => compilePath(lane.waypoints));
     this.cash = config.startingCash;
     this.lives = config.startingLives;
+    this.towerXp = { ...(config.towerXp ?? {}) };
     if (config.startingRound !== undefined && (!Number.isSafeInteger(config.startingRound) || config.startingRound < 1)) {
       throw new RangeError("startingRound must be a positive integer");
     }
@@ -435,6 +440,8 @@ export class GameSimulation {
       totalCostInvested: cost,
       totalDamage: 0,
       totalKills: 0,
+      roundDamage: 0,
+      roundKills: 0,
       nextAttackTick: this.tick + 1,
       abilityReadyTick: 0,
       tier6ReadyTick: 0,
@@ -483,7 +490,7 @@ export class GameSimulation {
     if (!upgrade || currentTier >= 5) return this.reject("This upgrade path is already at maximum tier");
 
     const towerTiers = [tower.tierPath1, tower.tierPath2, tower.tierPath3];
-    const towerXp = this.config.towerXp?.[tower.towerDefId] ?? 0;
+    const towerXp = this.towerXp[tower.towerDefId] ?? 0;
     const requiredXp = upgrade.xpRequired ?? 0;
     if (towerXp < requiredXp) return this.reject(`Requires ${requiredXp} tower XP`);
     if (currentTier === 0 && towerTiers.filter((tier, index) => index !== pathIndex && tier > 0).length >= 2) {
@@ -531,7 +538,7 @@ export class GameSimulation {
     const highestPathTier = Math.max(tower.tierPath1, tower.tierPath2, tower.tierPath3);
     if (highestPathTier < 5) return this.reject("A tier 5 upgrade is required before tier 6");
     const requiredXp = definition.tier6.xpRequired || 15000;
-    const towerXp = this.config.towerXp?.[tower.towerDefId] ?? 0;
+    const towerXp = this.towerXp[tower.towerDefId] ?? 0;
     if (towerXp < requiredXp) return this.reject(`Requires ${requiredXp} tower XP`);
     const cost = scaledCost(definition.tier6.cost, towerCostMultiplier(this.config.difficulty), 50);
     if (this.cash < cost) return this.reject("Insufficient cash");
@@ -883,6 +890,7 @@ export class GameSimulation {
       this.towers = this.towers.map((tower) => tower.id === sourceTowerId ? {
         ...tower,
         totalDamage: tower.totalDamage + actualDamage,
+        roundDamage: tower.roundDamage + actualDamage,
       } : tower);
       events.push({ type: "damage-dealt", sourceTowerId, amount: actualDamage });
     }
@@ -916,7 +924,11 @@ export class GameSimulation {
     this.enemies = this.enemies.filter((item) => item.id !== enemyId);
     this.cash += enemy.reward;
     if (sourceTowerId) {
-      this.towers = this.towers.map((tower) => tower.id === sourceTowerId ? { ...tower, totalKills: tower.totalKills + 1 } : tower);
+      this.towers = this.towers.map((tower) => tower.id === sourceTowerId ? {
+        ...tower,
+        totalKills: tower.totalKills + 1,
+        roundKills: tower.roundKills + 1,
+      } : tower);
     }
     events.push({ type: "enemy-killed", enemyId, enemyType: enemy.type, reward: enemy.reward, sourceTowerId });
     if (enemy.childType && enemy.childCount > 0) {
@@ -957,6 +969,21 @@ export class GameSimulation {
   private completeWaveIfClear(events: SimulationEvent[]): void {
     if (!this.waveActive || this.spawnQueue.length > 0 || this.enemies.length > 0) return;
     const completedRound = this.round;
+    const xpUpdates = new Map<string, number>();
+    this.towers = this.towers.map((tower) => {
+      const xp = tower.roundDamage > 0 || tower.roundKills > 0
+        ? Math.max(20, Math.round((tower.roundDamage * Math.max(1, tower.roundKills)) / 50))
+        : 0;
+      if (xp > 0) {
+        const totalXp = (this.towerXp[tower.towerDefId] ?? 0) + xp;
+        this.towerXp[tower.towerDefId] = totalXp;
+        xpUpdates.set(tower.towerDefId, (xpUpdates.get(tower.towerDefId) ?? 0) + xp);
+      }
+      return { ...tower, roundDamage: 0, roundKills: 0 };
+    });
+    for (const [towerDefId, amount] of xpUpdates) {
+      events.push({ type: "tower-xp-earned", towerDefId, amount, totalXp: this.towerXp[towerDefId] });
+    }
     const passiveIncome = this.towers.reduce((sum, tower) => sum + tower.passiveIncome + (tower.hasTier6 && tower.towerDefId === "gold_mine" ? 25000 : 0), 0);
     const bonus = 100 + completedRound * 5 + passiveIncome;
     this.cash += bonus;

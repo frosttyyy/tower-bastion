@@ -465,3 +465,25 @@ test("Tier 6 ability requires mastery and enforces its own cooldown", () => {
   assert.equal(cooldown.accepted, false);
   assert.match(cooldown.reason, /recharging/);
 });
+
+
+test("simulation awards tower research XP from combat contribution at wave completion", () => {
+  const difficulty = DIFFICULTIES.easy;
+  const simulation = new GameSimulation({
+    map: MAPS_DATA[0],
+    difficulty: difficulty.id,
+    startingCash: difficulty.startingCash,
+    startingLives: difficulty.startingLives,
+    seed: 511,
+    towerXp: { archer: 0 },
+  });
+  assert.equal(simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 500, y: 200 }).accepted, true);
+  simulation.dispatch({ type: "start-wave" });
+  const result = simulation.advance(60 * 180);
+
+  const earned = result.events.filter((event) => event.type === "tower-xp-earned" && event.towerDefId === "archer");
+  assert.ok(earned.length > 0);
+  assert.ok(earned.reduce((sum, event) => sum + event.amount, 0) > 0);
+  assert.equal(result.snapshot.towers[0].roundDamage, 0);
+  assert.equal(result.snapshot.towers[0].roundKills, 0);
+});
