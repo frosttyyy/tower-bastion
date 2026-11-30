@@ -19,7 +19,7 @@ import type {
 } from "../../types/game.ts";
 import { compilePath, pointAtDistance, type CompiledPath } from "./path.ts";
 import { createRandomSource } from "./rng.ts";
-import { isValidTowerPlacement } from "../geometry.ts";
+import { isValidTowerPlacement } from "./geometry.ts";
 
 export const SIMULATION_HZ = 60;
 const DT = 1 / SIMULATION_HZ;

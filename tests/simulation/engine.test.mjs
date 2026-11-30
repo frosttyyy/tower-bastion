@@ -35,6 +35,7 @@ test("shared placement geometry excludes routes, obstacles, Core, bounds, and to
   assert.equal(isValidTowerPlacement(map, [], 500, 100, 20), true);
   assert.equal(isValidTowerPlacement(map, [], 100, 140, 20), false, "route corridor");
   assert.equal(isValidTowerPlacement(map, [], 180, 280, 20), false, "tree obstacle");
+  assert.equal(isValidTowerPlacement(map, [], 500, 350, 20), false, "elliptical water obstacle");
   assert.equal(isValidTowerPlacement(map, [], map.core.x, map.core.y, 20), false, "Core platform");
   assert.equal(isValidTowerPlacement(map, [], 5, 5, 20), false, "world boundary");
   assert.equal(isValidTowerPlacement(map, [{ towerDefId: "archer", x: 500, y: 100 }], 540, 100, 20), false, "tower footprint overlap");

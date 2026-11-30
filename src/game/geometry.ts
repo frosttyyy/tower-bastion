@@ -32,8 +32,19 @@ export function isValidTowerPlacement(map: MapDefinition, towers: readonly Tower
     }
   }
   for (const obstacle of map.obstacles) {
-    const radius = obstacle.radius ?? Math.max(obstacle.width ?? 40, obstacle.height ?? 40) / 2;
-    if (Math.hypot(x - obstacle.x, y - obstacle.y) < footprint + radius + 5) return false;
+    const clearance = footprint + 5;
+    if (obstacle.radius !== undefined) {
+      if (Math.hypot(x - obstacle.x, y - obstacle.y) < obstacle.radius + clearance) return false;
+    } else if (obstacle.width !== undefined && obstacle.height !== undefined) {
+      const rx = obstacle.width / 2 + clearance;
+      const ry = obstacle.height / 2 + clearance;
+      const dx = (x - obstacle.x) / rx;
+      const dy = (y - obstacle.y) / ry;
+      if (dx * dx + dy * dy < 1) return false;
+    } else {
+      const radius = Math.max(obstacle.width ?? 40, obstacle.height ?? 40) / 2;
+      if (Math.hypot(x - obstacle.x, y - obstacle.y) < radius + clearance) return false;
+    }
   }
   for (const tower of towers) {
     if (Math.hypot(x - tower.x, y - tower.y) < footprint + getTowerFootprint(tower.towerDefId) + 6) return false;

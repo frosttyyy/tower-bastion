@@ -398,14 +398,15 @@ export function drawMapObstacles(ctx: CanvasRenderingContext2D, map: MapDefiniti
       ctx.arc(-r * 0.25, -r * 0.25, r * 0.4, 0, Math.PI * 2);
       ctx.fill();
     } else if (obs.type === 'water') {
-      const r = obs.radius || 50;
+      const rx = obs.radius ?? (obs.width ?? 100) / 2;
+      const ry = obs.radius ?? (obs.height ?? 100) / 2;
       ctx.fillStyle = '#0284c7';
       ctx.beginPath();
-      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
       ctx.beginPath();
-      ctx.arc(0, 0, r * 0.6, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, rx * 0.6, ry * 0.6, 0, 0, Math.PI * 2);
       ctx.stroke();
     } else if (obs.type === 'volcano') {
       const r = obs.radius || 45;
