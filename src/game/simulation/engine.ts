@@ -602,7 +602,7 @@ export class GameSimulation {
       if (definition.id === "frost_sorcerer") {
         this.applyFrostPulse(tower, events);
       } else if (tower.projectileSpeed <= 0 || definition.id === "laser_turret" || definition.id === "tesla_coil") {
-        this.damageEnemy(target.id, tower.damage, definition.damageType, tower.id, events, tower.leadPop, tower.slowAmount);
+        this.damageEnemy(target.id, tower.damage, definition.damageType, tower.id, events, tower.leadPop, tower.slowAmount, tower.stunDuration);
         if (definition.id === "tesla_coil") this.applyChainDamage(tower, target, events);
       } else {
         this.createProjectile(tower, definition, target);
