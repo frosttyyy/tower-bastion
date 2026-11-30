@@ -60,19 +60,21 @@ function runScenario(options, seed) {
     const started = simulation.dispatch({ type: "start-wave" });
     if (!started.accepted) break;
     let waveTicks = 0;
+    let waveCompleted = false;
     while (simulation.getSnapshot().waveActive && simulation.getSnapshot().status === "playing" && waveTicks < options.maxTicks) {
       const result = simulation.advance(600);
       waveTicks += 600;
       totals.ticks += 600;
       totals.kills += result.events.filter((event) => event.type === "enemy-killed").length;
       totals.leaks += result.events.filter((event) => event.type === "enemy-leaked").length;
+      waveCompleted ||= result.events.some((event) => event.type === "wave-completed");
       totals.peakEnemies = Math.max(totals.peakEnemies, result.snapshot.enemies.length);
     }
     if (simulation.getSnapshot().waveActive) {
       timedOut = true;
       break;
     }
-    if (simulation.getSnapshot().round > round + 1 || simulation.getSnapshot().status === "victory") totals.wavesCleared += 1;
+    if (waveCompleted || simulation.getSnapshot().status === "victory") totals.wavesCleared += 1;
     if (simulation.getSnapshot().status !== "playing") break;
   }
   const final = simulation.getSnapshot();
