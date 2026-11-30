@@ -1,4 +1,4 @@
-import { DIFFICULTIES, MAPS_DATA } from "../../data/maps.ts";
+import { DIFFICULTIES } from "../../data/maps.ts";
 import { TOWERS_DATA } from "../../data/towers.ts";
 import {
   ENEMY_ARCHETYPES,
@@ -299,9 +299,6 @@ export class GameSimulation {
     const definition = TOWERS_DATA.find((tower) => tower.id === towerDefId);
     if (!definition) return this.reject("Unknown tower type");
     if (!Number.isFinite(x) || !Number.isFinite(y)) return this.reject("Placement coordinates must be finite");
-    if (this.towers.some((tower) => tower.towerDefId === "gold_mine" && tower.x === x && tower.y === y)) {
-      return this.reject("A tower already occupies this location");
-    }
     if (!this.isValidPlacement(x, y, definition.size)) return this.reject("Invalid placement location");
 
     const cost = scaledCost(definition.cost, towerCostMultiplier(this.config.difficulty));
@@ -605,11 +602,13 @@ export class GameSimulation {
       const y = projectile.y + vy * DT;
       const lifeTicks = projectile.lifeTicks + 1;
       const updated = { ...projectile, x, y, vx, vy, lifeTicks };
-      const hit = this.enemies.find((enemy) =>
-        (!enemy.isCamo || updated.canHitCamo) &&
-        !updated.hitEnemyIds.includes(enemy.id) &&
-        Math.hypot(enemy.x - x, enemy.y - y) <= enemy.radius + 5
-      );
+      const hit = this.enemies
+        .filter((enemy) =>
+          (!enemy.isCamo || updated.canHitCamo) &&
+          !updated.hitEnemyIds.includes(enemy.id) &&
+          Math.hypot(enemy.x - x, enemy.y - y) <= enemy.radius + 5
+        )
+        .sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))[0];
       if (hit) {
         if (updated.splashRadius > 0) {
           const victims = this.enemies.filter((enemy) => Math.hypot(enemy.x - hit.x, enemy.y - hit.y) <= updated.splashRadius);
