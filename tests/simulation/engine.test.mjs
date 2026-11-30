@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GameSimulation, resolveDamage } from "../../src/game/simulation/engine.ts";
+import { GameSimulation, getBossPhaseForHealth, resolveDamage } from "../../src/game/simulation/engine.ts";
 import { compilePath, pointAtDistance } from "../../src/game/simulation/path.ts";
 import { createRandomSource } from "../../src/game/simulation/rng.ts";
 import { MAPS_DATA, DIFFICULTIES } from "../../src/data/maps.ts";
@@ -237,4 +237,50 @@ test("invalid damage values cannot change enemy health", () => {
   const enemy = { hp: 100, shield: 10, isLead: false, hasArmor: false, armorReduction: 0 };
   assert.equal(resolveDamage(enemy, -5, "physical", false).applied, false);
   assert.equal(resolveDamage(enemy, Number.NaN, "physical", false).hp, 100);
+});
+
+
+test("damage resistances apply after armor and before shield absorption", () => {
+  const enemy = {
+    hp: 100,
+    shield: 20,
+    isLead: false,
+    hasArmor: true,
+    armorReduction: 0.25,
+    resistances: { physical: 0.2, fire: 0.5 },
+  };
+  const physical = resolveDamage(enemy, 100, "physical", false);
+  assert.equal(physical.damage, 60);
+  assert.equal(physical.shield, 0);
+  assert.equal(physical.hp, 60);
+
+  const fire = resolveDamage(enemy, 100, "fire", false);
+  assert.equal(fire.damage, 70);
+  assert.equal(fire.shield, 0);
+  assert.equal(fire.hp, 50);
+});
+
+test("boss phase thresholds are stable and handle invalid health inputs", () => {
+  assert.equal(getBossPhaseForHealth(100, 100), 1);
+  assert.equal(getBossPhaseForHealth(66, 100), 2);
+  assert.equal(getBossPhaseForHealth(33, 100), 3);
+  assert.equal(getBossPhaseForHealth(0, 100), 3);
+  assert.equal(getBossPhaseForHealth(100, 0), 1);
+  assert.equal(getBossPhaseForHealth(Number.NaN, 100), 1);
+});
+
+test("Cannon concussion upgrades expose their stun duration to simulation state", () => {
+  const simulation = new GameSimulation({
+    map: MAPS_DATA[0],
+    difficulty: "easy",
+    startingCash: 3000,
+    startingLives: 150,
+    seed: 5,
+  });
+  const placed = simulation.dispatch({ type: "place-tower", towerDefId: "cannon", x: 500, y: 200 });
+  assert.equal(placed.accepted, true);
+  const towerId = simulation.getSnapshot().towers[0].id;
+  assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 2 }).accepted, true);
+  assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 2 }).accepted, true);
+  assert.equal(simulation.getSnapshot().towers[0].stunDuration, 1.2);
 });
