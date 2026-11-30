@@ -47,3 +47,5 @@ jobs:
         run: bun run build
       - name: Production server smoke test
         run: node scripts/smoke-test.mjs
+      - name: Multi-seed balance baseline
+        run: node scripts/balance-runner.mjs --seeds 3 --rounds 5
