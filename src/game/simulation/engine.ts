@@ -87,6 +87,8 @@ export interface SimulationTower {
   readonly totalDamage: number;
   readonly totalKills: number;
   readonly nextAttackTick: number;
+  readonly abilityReadyTick: number;
+  readonly tier6ReadyTick: number;
 }
 
 export interface SimulationProjectile {
@@ -168,6 +170,7 @@ export type SimulationEvent =
   | { readonly type: "tower-placed"; readonly towerId: string; readonly towerDefId: string; readonly cost: number }
   | { readonly type: "tower-sold"; readonly towerId: string; readonly refund: number }
   | { readonly type: "tower-upgraded"; readonly towerId: string; readonly path: number; readonly tier: number; readonly cost: number }
+  | { readonly type: "ability-used"; readonly towerId: string; readonly ability: "active" | "tier6"; readonly cashGranted: number }
   | { readonly type: "boss-phase-changed"; readonly enemyId: string; readonly phase: 2 | 3; readonly hpRatio: number }
   | { readonly type: "wave-completed"; readonly round: number; readonly bonus: number }
   | { readonly type: "game-over"; readonly result: "victory" | "defeat"; readonly round: number };
@@ -179,7 +182,9 @@ export type SimulationCommand =
   | { readonly type: "sell-tower"; readonly towerId: string }
   | { readonly type: "upgrade-tower"; readonly towerId: string; readonly path: 0 | 1 | 2 }
   | { readonly type: "upgrade-tier6"; readonly towerId: string }
-  | { readonly type: "set-target-priority"; readonly towerId: string; readonly priority: TargetPriority };
+  | { readonly type: "set-target-priority"; readonly towerId: string; readonly priority: TargetPriority }
+  | { readonly type: "trigger-active-ability"; readonly towerId: string }
+  | { readonly type: "trigger-tier6-ability"; readonly towerId: string };
 
 export interface SimulationSnapshot {
   readonly tick: number;
@@ -328,6 +333,10 @@ export class GameSimulation {
         return this.upgradeTower(command.towerId, command.path);
       case "upgrade-tier6":
         return this.upgradeTier6(command.towerId);
+      case "trigger-active-ability":
+        return this.triggerActiveAbility(command.towerId);
+      case "trigger-tier6-ability":
+        return this.triggerTier6Ability(command.towerId);
       case "set-target-priority": {
         const tower = this.towers.find((item) => item.id === command.towerId);
         if (!tower) return this.reject("Tower not found");
@@ -415,6 +424,8 @@ export class GameSimulation {
       totalDamage: 0,
       totalKills: 0,
       nextAttackTick: this.tick + 1,
+      abilityReadyTick: 0,
+      tier6ReadyTick: 0,
     };
     this.cash -= cost;
     this.towers.push(tower);
@@ -528,6 +539,67 @@ export class GameSimulation {
     this.cash -= cost;
     this.towers = this.towers.map((item) => item.id === towerId ? updated : item);
     return this.accept([{ type: "tower-upgraded", towerId, path: 3, tier: 6, cost }]);
+  }
+
+  private triggerActiveAbility(towerId: string): CommandResult {
+    const tower = this.towers.find((item) => item.id === towerId);
+    if (!tower) return this.reject("Tower not found");
+    const definition = this.getTowerDefinition(tower.towerDefId);
+    const tiers = [tower.tierPath1, tower.tierPath2, tower.tierPath3];
+    const abilityTier = tiers.reduce((best, tier, index) => {
+      const upgrade = definition.paths[index].tiers[Math.max(0, tier - 1)];
+      return tier >= 4 && upgrade?.hasActiveAbility ? Math.max(best, tier) : best;
+    }, 0);
+    if (abilityTier < 4) return this.reject("This tower has no unlocked active ability");
+    if (this.tick < tower.abilityReadyTick) return this.reject("Active ability is recharging");
+    const pathIndex = tiers.findIndex((tier, index) => tier === abilityTier && definition.paths[index].tiers[tier - 1]?.hasActiveAbility);
+    const abilityDef = definition.paths[pathIndex].tiers[abilityTier - 1];
+    const cooldown = Math.max(1, abilityDef.abilityCooldown ?? 35);
+    let cashGranted = 0;
+
+    if (tower.towerDefId === "archer") {
+      for (const enemy of [...this.enemies]) this.damageEnemy(enemy.id, 400, "physical", tower.id, [], true);
+    } else if (tower.towerDefId === "frost_sorcerer") {
+      for (const enemy of [...this.enemies]) {
+        this.damageEnemy(enemy.id, 200, "ice", tower.id, [], true, 0.95);
+        this.enemies = this.enemies.map((item) => item.id === enemy.id ? { ...item, slowTimer: Math.max(item.slowTimer, 8), slowFactor: Math.min(item.slowFactor, 0.05) } : item);
+      }
+    } else if (tower.towerDefId === "flamethrower") {
+      this.enemies = this.enemies.map((enemy) => ({ ...enemy, burnDps: Math.max(enemy.burnDps, 350), burnTimer: Math.max(enemy.burnTimer, 10) }));
+    } else if (tower.towerDefId === "gold_mine") {
+      cashGranted = 8000;
+      this.cash += cashGranted;
+    } else {
+      for (const enemy of [...this.enemies]) this.damageEnemy(enemy.id, 500, "energy", tower.id, [], true);
+    }
+
+    this.towers = this.towers.map((item) => item.id === towerId ? { ...item, abilityReadyTick: this.tick + Math.ceil(cooldown * SIMULATION_HZ) } : item);
+    return this.accept([{ type: "ability-used", towerId, ability: "active", cashGranted }]);
+  }
+
+  private triggerTier6Ability(towerId: string): CommandResult {
+    const tower = this.towers.find((item) => item.id === towerId);
+    if (!tower) return this.reject("Tower not found");
+    if (!tower.hasTier6) return this.reject("Tier 6 is not unlocked");
+    if (this.tick < tower.tier6ReadyTick) return this.reject("Tier 6 ability is recharging");
+    const definition = this.getTowerDefinition(tower.towerDefId);
+    const cooldown = Math.max(1, definition.tier6.ultimateAbility.cooldown);
+    for (const enemy of [...this.enemies]) {
+      this.damageEnemy(enemy.id, 15000, "energy", tower.id, [], true);
+      this.enemies = this.enemies.map((item) => item.id === enemy.id ? {
+        ...item,
+        shield: 0,
+        slowFactor: Math.min(item.slowFactor, 0.1),
+        slowTimer: Math.max(item.slowTimer, 5),
+      } : item);
+    }
+    let cashGranted = 0;
+    if (tower.towerDefId === "gold_mine") {
+      cashGranted = 15000;
+      this.cash += cashGranted;
+    }
+    this.towers = this.towers.map((item) => item.id === towerId ? { ...item, tier6ReadyTick: this.tick + Math.ceil(cooldown * SIMULATION_HZ) } : item);
+    return this.accept([{ type: "ability-used", towerId, ability: "tier6", cashGranted }]);
   }
 
   private getTowerDefinition(id: string): TowerDefinition {
