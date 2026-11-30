@@ -1,4 +1,4 @@
-import { TowerDefinition } from '../types/game';
+import type { TowerDefinition } from '../types/game.ts';
 
 export const TOWERS_DATA: TowerDefinition[] = [
   // 1. ARCHER
