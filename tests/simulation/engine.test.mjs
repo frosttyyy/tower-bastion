@@ -340,7 +340,15 @@ test("fractional status damage remains fractional through the shared damage pipe
 
 
 test("upgrade paths enforce the two-path limit and secondary tier cap", () => {
-  const simulation = createSimulation(31);
+  const difficulty = DIFFICULTIES.easy;
+  const simulation = new GameSimulation({
+    map: MAPS_DATA[0],
+    difficulty: difficulty.id,
+    startingCash: 50_000,
+    startingLives: difficulty.startingLives,
+    seed: 31,
+    towerXp: { archer: 100_000 },
+  });
   simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 500, y: 200 });
   const towerId = simulation.getSnapshot().towers[0].id;
 
@@ -351,7 +359,7 @@ test("upgrade paths enforce the two-path limit and secondary tier cap", () => {
   assert.equal(thirdPath.accepted, false);
   assert.deepEqual(simulation.getSnapshot(), beforeThirdPath);
 
-  assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 0 }).accepted, true);
+  assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 1 }).accepted, true);
   assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 0 }).accepted, true);
   assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 0 }).accepted, true);
   const beforeCrossPath = simulation.getSnapshot();
