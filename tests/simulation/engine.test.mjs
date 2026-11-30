@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GameSimulation, getBossPhaseForHealth, resolveDamage } from "../../src/game/simulation/engine.ts";
+import { GameSimulation, getBossPhaseForHealth, getCombatStatsWithSupport, resolveDamage } from "../../src/game/simulation/engine.ts";
 import { compilePath, pointAtDistance } from "../../src/game/simulation/path.ts";
 import { createRandomSource } from "../../src/game/simulation/rng.ts";
 import { MAPS_DATA, DIFFICULTIES } from "../../src/data/maps.ts";
@@ -284,4 +284,54 @@ test("Cannon concussion upgrades expose their stun duration to simulation state"
   assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 2 }).accepted, true);
   assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 2 }).accepted, true);
   assert.equal(simulation.getSnapshot().towers[0].stunDuration, 1.2);
+});
+
+
+test("Alchemist stimulant aura applies tiered damage, pierce, and attack-speed bonuses", () => {
+  const attacker = {
+    id: "tower-attacker",
+    towerDefId: "archer",
+    x: 100,
+    y: 100,
+    damage: 2,
+    attackSpeed: 1,
+    pierce: 3,
+  };
+  const tierThreeAlchemist = {
+    id: "tower-alchemist",
+    towerDefId: "alchemist",
+    x: 200,
+    y: 100,
+    range: 120,
+    tierPath1: 3,
+  };
+  assert.deepEqual(getCombatStatsWithSupport(attacker, [tierThreeAlchemist]), {
+    damage: 3,
+    attackSpeed: 1.15,
+    pierce: 5,
+  });
+  assert.deepEqual(getCombatStatsWithSupport(attacker, [{ ...tierThreeAlchemist, tierPath1: 4 }]), {
+    damage: 4,
+    attackSpeed: 1.25,
+    pierce: 6,
+  });
+  assert.deepEqual(getCombatStatsWithSupport(attacker, [{ ...tierThreeAlchemist, x: 500 }]), {
+    damage: 2,
+    attackSpeed: 1,
+    pierce: 3,
+  });
+});
+
+test("fractional status damage remains fractional through the shared damage pipeline", () => {
+  const enemy = {
+    hp: 10,
+    shield: 0,
+    isLead: false,
+    hasArmor: false,
+    armorReduction: 0,
+    resistances: {},
+  };
+  const result = resolveDamage(enemy, 0.5, "fire", false);
+  assert.equal(result.damage, 0.5);
+  assert.equal(result.hp, 9.5);
 });
