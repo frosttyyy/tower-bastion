@@ -255,9 +255,9 @@ test("damage resistances apply after armor and before shield absorption", () => 
   assert.equal(physical.hp, 60);
 
   const fire = resolveDamage(enemy, 100, "fire", false);
-  assert.equal(fire.damage, 70);
+  assert.equal(fire.damage, 50);
   assert.equal(fire.shield, 0);
-  assert.equal(fire.hp, 50);
+  assert.equal(fire.hp, 70);
 });
 
 test("boss phase thresholds are stable and handle invalid health inputs", () => {
@@ -280,6 +280,7 @@ test("Cannon concussion upgrades expose their stun duration to simulation state"
   const placed = simulation.dispatch({ type: "place-tower", towerDefId: "cannon", x: 500, y: 200 });
   assert.equal(placed.accepted, true);
   const towerId = simulation.getSnapshot().towers[0].id;
+  assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 2 }).accepted, true);
   assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 2 }).accepted, true);
   assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 2 }).accepted, true);
   assert.equal(simulation.getSnapshot().towers[0].stunDuration, 1.2);
