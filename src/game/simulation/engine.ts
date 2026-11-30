@@ -1,6 +1,5 @@
-import {
-  DIFFICULTIES,
-} from "../../data/maps.ts";
+import { DIFFICULTIES, MAPS_DATA } from "../../data/maps.ts";
+import { TOWERS_DATA } from "../../data/towers.ts";
 import {
   ENEMY_ARCHETYPES,
   generateWaveForRound,
@@ -10,16 +9,21 @@ import {
   getMovementSpeedMultiplier,
 } from "../../data/enemies.ts";
 import type {
+  DamageType,
   Difficulty,
   EnemyType,
   MapDefinition,
+  TargetPriority,
+  TowerDefinition,
   WaveEnemyGroup,
 } from "../../types/game.ts";
 import { compilePath, pointAtDistance, type CompiledPath } from "./path.ts";
 import { createRandomSource } from "./rng.ts";
 
 export const SIMULATION_HZ = 60;
-const FIXED_DELTA_SECONDS = 1 / SIMULATION_HZ;
+const DT = 1 / SIMULATION_HZ;
+const FIELD_WIDTH = 1000;
+const FIELD_HEIGHT = 650;
 
 export type SimulationStatus = "playing" | "victory" | "defeat";
 
@@ -34,12 +38,71 @@ export interface SimulationEnemy {
   readonly speed: number;
   readonly reward: number;
   readonly radius: number;
+  readonly color: string;
+  readonly secondaryColor?: string;
   readonly isBossClass: boolean;
   readonly isElite: boolean;
+  readonly isCamo: boolean;
+  readonly isLead: boolean;
+  readonly hasArmor: boolean;
+  readonly armorReduction: number;
+  readonly childCount: number;
+  readonly childType?: EnemyType;
   readonly laneIndex: number;
   readonly distance: number;
   readonly x: number;
   readonly y: number;
+  readonly slowTimer: number;
+  readonly slowFactor: number;
+  readonly burnTimer: number;
+  readonly burnDps: number;
+  readonly stunTimer: number;
+}
+
+export interface SimulationTower {
+  readonly id: string;
+  readonly towerDefId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly targetPriority: TargetPriority;
+  readonly tierPath1: number;
+  readonly tierPath2: number;
+  readonly tierPath3: number;
+  readonly hasTier6: boolean;
+  readonly damage: number;
+  readonly attackSpeed: number;
+  readonly range: number;
+  readonly pierce: number;
+  readonly projectileSpeed: number;
+  readonly splashRadius: number;
+  readonly camoDetection: boolean;
+  readonly leadPop: boolean;
+  readonly slowAmount: number;
+  readonly passiveIncome: number;
+  readonly totalCostInvested: number;
+  readonly totalDamage: number;
+  readonly totalKills: number;
+  readonly nextAttackTick: number;
+}
+
+export interface SimulationProjectile {
+  readonly id: string;
+  readonly sourceTowerId: string;
+  readonly targetEnemyId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly vx: number;
+  readonly vy: number;
+  readonly speed: number;
+  readonly damage: number;
+  readonly damageType: DamageType;
+  readonly pierceRemaining: number;
+  readonly splashRadius: number;
+  readonly canHitCamo: boolean;
+  readonly canHitLead: boolean;
+  readonly slowAmount: number;
+  readonly lifeTicks: number;
+  readonly maxLifeTicks: number;
 }
 
 interface ScheduledSpawn {
@@ -53,13 +116,22 @@ interface ScheduledSpawn {
 export type SimulationEvent =
   | { readonly type: "wave-started"; readonly round: number; readonly scheduledEnemies: number }
   | { readonly type: "enemy-spawned"; readonly enemyId: string; readonly enemyType: EnemyType; readonly laneIndex: number }
+  | { readonly type: "enemy-killed"; readonly enemyId: string; readonly enemyType: EnemyType; readonly reward: number; readonly sourceTowerId: string }
   | { readonly type: "enemy-leaked"; readonly enemyId: string; readonly damage: number; readonly livesRemaining: number }
+  | { readonly type: "tower-placed"; readonly towerId: string; readonly towerDefId: string; readonly cost: number }
+  | { readonly type: "tower-sold"; readonly towerId: string; readonly refund: number }
+  | { readonly type: "tower-upgraded"; readonly towerId: string; readonly path: number; readonly tier: number; readonly cost: number }
   | { readonly type: "wave-completed"; readonly round: number; readonly bonus: number }
   | { readonly type: "game-over"; readonly result: "victory" | "defeat"; readonly round: number };
 
 export type SimulationCommand =
   | { readonly type: "start-wave" }
-  | { readonly type: "set-paused"; readonly paused: boolean };
+  | { readonly type: "set-paused"; readonly paused: boolean }
+  | { readonly type: "place-tower"; readonly towerDefId: string; readonly x: number; readonly y: number }
+  | { readonly type: "sell-tower"; readonly towerId: string }
+  | { readonly type: "upgrade-tower"; readonly towerId: string; readonly path: 0 | 1 | 2 }
+  | { readonly type: "upgrade-tier6"; readonly towerId: string }
+  | { readonly type: "set-target-priority"; readonly towerId: string; readonly priority: TargetPriority };
 
 export interface SimulationSnapshot {
   readonly tick: number;
@@ -70,6 +142,8 @@ export interface SimulationSnapshot {
   readonly paused: boolean;
   readonly status: SimulationStatus;
   readonly enemies: readonly SimulationEnemy[];
+  readonly towers: readonly SimulationTower[];
+  readonly projectiles: readonly SimulationProjectile[];
   readonly queuedSpawns: number;
 }
 
@@ -92,17 +166,32 @@ export interface AdvanceResult {
   readonly events: readonly SimulationEvent[];
 }
 
-/**
- * Headless, fixed-tick wave and movement foundation.
- * It intentionally has no DOM, React, Canvas, Web Audio, or wall-clock dependency.
- * Tower combat and economy commands are added in the next simulation increment.
- */
+function scaledCost(base: number, multiplier: number, step = 5): number {
+  return Math.round((base * multiplier) / step) * step;
+}
+
+function distanceToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lengthSquared = dx * dx + dy * dy;
+  if (lengthSquared === 0) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSquared));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function towerCostMultiplier(difficulty: Difficulty): number {
+  return DIFFICULTIES[difficulty].costMultiplier;
+}
+
+/** Deterministic 60 Hz gameplay core. It has no browser, React, canvas, or audio dependencies. */
 export class GameSimulation {
   private readonly config: SimulationConfig;
   private readonly random: ReturnType<typeof createRandomSource>;
   private readonly paths: readonly CompiledPath[];
   private readonly spawnQueue: ScheduledSpawn[] = [];
   private enemies: SimulationEnemy[] = [];
+  private towers: SimulationTower[] = [];
+  private projectiles: SimulationProjectile[] = [];
   private tick = 0;
   private round = 1;
   private cash: number;
@@ -115,13 +204,8 @@ export class GameSimulation {
 
   constructor(config: SimulationConfig) {
     if (config.map.lanes.length === 0) throw new Error("The selected map has no routes");
-    if (!Number.isFinite(config.startingCash) || config.startingCash < 0) {
-      throw new RangeError("startingCash must be a non-negative finite number");
-    }
-    if (!Number.isSafeInteger(config.startingLives) || config.startingLives < 1) {
-      throw new RangeError("startingLives must be a positive integer");
-    }
-
+    if (!Number.isFinite(config.startingCash) || config.startingCash < 0) throw new RangeError("startingCash must be non-negative");
+    if (!Number.isSafeInteger(config.startingLives) || config.startingLives < 1) throw new RangeError("startingLives must be a positive integer");
     this.config = config;
     this.random = createRandomSource(config.seed);
     this.paths = config.map.lanes.map((lane) => compilePath(lane.waypoints));
@@ -131,60 +215,58 @@ export class GameSimulation {
 
   dispatch(command: SimulationCommand): CommandResult {
     if (command.type === "set-paused") {
-      if (this.status !== "playing") {
-        return { accepted: false, reason: "The run has ended", events: [] };
-      }
+      if (this.status !== "playing") return this.reject("The run has ended");
       this.paused = command.paused;
-      return { accepted: true, events: [] };
+      return this.accept();
     }
 
-    if (command.type === "start-wave") {
-      if (this.status !== "playing") {
-        return { accepted: false, reason: "The run has ended", events: [] };
-      }
-      if (this.waveActive) {
-        return { accepted: false, reason: "A wave is already active", events: [] };
-      }
+    if (this.status !== "playing") return this.reject("The run has ended");
 
-      const definition = generateWaveForRound(
-        this.round,
-        this.config.map.lanes.length,
-        this.config.difficulty === "impossible",
-      );
-      this.scheduleWave(definition.groups);
-      this.waveActive = true;
-
-      return {
-        accepted: true,
-        events: [{
+    switch (command.type) {
+      case "start-wave": {
+        if (this.waveActive) return this.reject("A wave is already active");
+        const wave = generateWaveForRound(this.round, this.paths.length, this.config.difficulty === "impossible");
+        this.scheduleWave(wave.groups);
+        this.waveActive = true;
+        return this.accept([{
           type: "wave-started",
           round: this.round,
           scheduledEnemies: this.spawnQueue.length,
-        }],
-      };
+        }]);
+      }
+      case "place-tower":
+        return this.placeTower(command.towerDefId, command.x, command.y);
+      case "sell-tower":
+        return this.sellTower(command.towerId);
+      case "upgrade-tower":
+        return this.upgradeTower(command.towerId, command.path);
+      case "upgrade-tier6":
+        return this.upgradeTier6(command.towerId);
+      case "set-target-priority": {
+        const tower = this.towers.find((item) => item.id === command.towerId);
+        if (!tower) return this.reject("Tower not found");
+        this.towers = this.towers.map((item) => item.id === tower.id ? { ...item, targetPriority: command.priority } : item);
+        return this.accept();
+      }
+      default:
+        return this.reject("Unknown command");
     }
-
-    return { accepted: false, reason: "Unknown command", events: [] };
   }
 
   advance(ticks: number): AdvanceResult {
-    if (!Number.isSafeInteger(ticks) || ticks < 0) {
-      throw new RangeError("ticks must be a non-negative safe integer");
-    }
-
+    if (!Number.isSafeInteger(ticks) || ticks < 0) throw new RangeError("ticks must be a non-negative safe integer");
     const events: SimulationEvent[] = [];
-    if (this.paused || this.status !== "playing" || ticks === 0) {
-      return { snapshot: this.getSnapshot(), events };
-    }
+    if (this.paused || this.status !== "playing" || ticks === 0) return { snapshot: this.getSnapshot(), events };
 
-    for (let step = 0; step < ticks; step += 1) {
-      if (this.status !== "playing") break;
+    for (let step = 0; step < ticks && this.status === "playing"; step += 1) {
       this.tick += 1;
       this.spawnDueEnemies(events);
+      this.updateEnemyStatuses(events);
+      this.updateTowers(events);
+      this.updateProjectiles(events);
       this.advanceEnemies(events);
       this.completeWaveIfClear(events);
     }
-
     return { snapshot: this.getSnapshot(), events };
   }
 
@@ -198,13 +280,160 @@ export class GameSimulation {
       paused: this.paused,
       status: this.status,
       enemies: this.enemies.map((enemy) => ({ ...enemy })),
+      towers: this.towers.map((tower) => ({ ...tower })),
+      projectiles: this.projectiles.map((projectile) => ({ ...projectile })),
       queuedSpawns: this.spawnQueue.length,
     };
   }
 
+  private accept(events: SimulationEvent[] = []): CommandResult {
+    return { accepted: true, events };
+  }
+
+  private reject(reason: string): CommandResult {
+    return { accepted: false, reason, events: [] };
+  }
+
+  private placeTower(towerDefId: string, x: number, y: number): CommandResult {
+    const definition = TOWERS_DATA.find((tower) => tower.id === towerDefId);
+    if (!definition) return this.reject("Unknown tower type");
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return this.reject("Placement coordinates must be finite");
+    if (this.towers.some((tower) => tower.towerDefId === "gold_mine" && tower.x === x && tower.y === y)) {
+      return this.reject("A tower already occupies this location");
+    }
+    if (!this.isValidPlacement(x, y, definition.size)) return this.reject("Invalid placement location");
+
+    const cost = scaledCost(definition.cost, towerCostMultiplier(this.config.difficulty));
+    if (this.cash < cost) return this.reject("Insufficient cash");
+
+    const id = `tower-${this.nextEntityId++}`;
+    const tower: SimulationTower = {
+      id,
+      towerDefId,
+      x,
+      y,
+      targetPriority: "first",
+      tierPath1: 0,
+      tierPath2: 0,
+      tierPath3: 0,
+      hasTier6: false,
+      damage: definition.damage,
+      attackSpeed: definition.attackSpeed,
+      range: definition.range,
+      pierce: definition.pierce,
+      projectileSpeed: definition.projectileSpeed,
+      splashRadius: definition.splashRadius ?? 0,
+      camoDetection: Boolean(definition.canSeeCamo),
+      leadPop: Boolean(definition.canPopLead),
+      slowAmount: definition.damageType === "ice" ? 0.25 : 0,
+      passiveIncome: 0,
+      totalCostInvested: cost,
+      totalDamage: 0,
+      totalKills: 0,
+      nextAttackTick: this.tick + 1,
+    };
+    this.cash -= cost;
+    this.towers.push(tower);
+    return this.accept([{ type: "tower-placed", towerId: id, towerDefId, cost }]);
+  }
+
+  private isValidPlacement(x: number, y: number, footprint: number): boolean {
+    if (x < footprint + 10 || x > FIELD_WIDTH - footprint - 10 || y < footprint + 10 || y > FIELD_HEIGHT - footprint - 10) return false;
+    for (const lane of this.config.map.lanes) {
+      for (let i = 0; i < lane.waypoints.length - 1; i += 1) {
+        const a = lane.waypoints[i];
+        const b = lane.waypoints[i + 1];
+        if (distanceToSegment(x, y, a.x, a.y, b.x, b.y) < footprint + 22) return false;
+      }
+    }
+    for (const obstacle of this.config.map.obstacles) {
+      const radius = obstacle.radius ?? Math.max(obstacle.width ?? 40, obstacle.height ?? 40) / 2;
+      if (Math.hypot(x - obstacle.x, y - obstacle.y) < footprint + radius + 5) return false;
+    }
+    for (const placed of this.towers) {
+      const definition = TOWERS_DATA.find((tower) => tower.id === placed.towerDefId);
+      if (Math.hypot(x - placed.x, y - placed.y) < footprint + (definition?.size ?? 24) + 6) return false;
+    }
+    return true;
+  }
+
+  private sellTower(towerId: string): CommandResult {
+    const tower = this.towers.find((item) => item.id === towerId);
+    if (!tower) return this.reject("Tower not found");
+    const refund = Math.round((tower.totalCostInvested * 0.7) / 5) * 5;
+    this.cash += refund;
+    this.towers = this.towers.filter((item) => item.id !== towerId);
+    this.projectiles = this.projectiles.filter((projectile) => projectile.sourceTowerId !== towerId);
+    return this.accept([{ type: "tower-sold", towerId, refund }]);
+  }
+
+  private upgradeTower(towerId: string, pathIndex: 0 | 1 | 2): CommandResult {
+    const tower = this.towers.find((item) => item.id === towerId);
+    if (!tower) return this.reject("Tower not found");
+    const definition = this.getTowerDefinition(tower.towerDefId);
+    const currentTier = pathIndex === 0 ? tower.tierPath1 : pathIndex === 1 ? tower.tierPath2 : tower.tierPath3;
+    const upgrade = definition.paths[pathIndex].tiers[currentTier];
+    if (!upgrade) return this.reject("This upgrade path is already at maximum tier");
+
+    const cost = scaledCost(upgrade.cost, towerCostMultiplier(this.config.difficulty));
+    if (this.cash < cost) return this.reject("Insufficient cash");
+    const boosts = upgrade.statBoosts ?? {};
+    const updated: SimulationTower = {
+      ...tower,
+      tierPath1: pathIndex === 0 ? tower.tierPath1 + 1 : tower.tierPath1,
+      tierPath2: pathIndex === 1 ? tower.tierPath2 + 1 : tower.tierPath2,
+      tierPath3: pathIndex === 2 ? tower.tierPath3 + 1 : tower.tierPath3,
+      damage: tower.damage + (boosts.damage ?? 0),
+      attackSpeed: boosts.attackSpeed ? tower.attackSpeed * boosts.attackSpeed : tower.attackSpeed,
+      range: tower.range + (boosts.range ?? 0),
+      pierce: tower.pierce + (boosts.pierce ?? 0),
+      projectileSpeed: boosts.projectileSpeed ? tower.projectileSpeed * boosts.projectileSpeed : tower.projectileSpeed,
+      splashRadius: tower.splashRadius + (boosts.splashRadius ?? 0),
+      camoDetection: tower.camoDetection || Boolean(boosts.camoDetection),
+      leadPop: tower.leadPop || Boolean(boosts.leadPop),
+      slowAmount: Math.max(tower.slowAmount, boosts.slowAmount ?? 0),
+      passiveIncome: tower.passiveIncome + (boosts.incomePerRound ?? 0),
+      totalCostInvested: tower.totalCostInvested + cost,
+    };
+    if (!Number.isFinite(updated.attackSpeed) || updated.attackSpeed < 0 || !Number.isFinite(updated.damage) || updated.damage < 0) return this.reject("Upgrade produced invalid tower statistics");
+    this.cash -= cost;
+    this.towers = this.towers.map((item) => item.id === towerId ? updated : item);
+    return this.accept([{ type: "tower-upgraded", towerId, path: pathIndex, tier: currentTier + 1, cost }]);
+  }
+
+  private upgradeTier6(towerId: string): CommandResult {
+    const tower = this.towers.find((item) => item.id === towerId);
+    if (!tower) return this.reject("Tower not found");
+    if (tower.hasTier6) return this.reject("Tier 6 is already unlocked");
+    const definition = this.getTowerDefinition(tower.towerDefId);
+    const cost = scaledCost(definition.tier6.cost, towerCostMultiplier(this.config.difficulty), 50);
+    if (this.cash < cost) return this.reject("Insufficient cash");
+    const boosts = definition.tier6.statBoosts;
+    const updated: SimulationTower = {
+      ...tower,
+      hasTier6: true,
+      damage: tower.damage + (boosts.damage ?? 0),
+      attackSpeed: boosts.attackSpeed ? tower.attackSpeed * boosts.attackSpeed : tower.attackSpeed,
+      range: tower.range + (boosts.range ?? 0),
+      pierce: tower.pierce + (boosts.pierce ?? 0),
+      splashRadius: tower.splashRadius + (boosts.splashRadius ?? 0),
+      camoDetection: true,
+      leadPop: true,
+      totalCostInvested: tower.totalCostInvested + cost,
+    };
+    this.cash -= cost;
+    this.towers = this.towers.map((item) => item.id === towerId ? updated : item);
+    return this.accept([{ type: "tower-upgraded", towerId, path: 3, tier: 6, cost }]);
+  }
+
+  private getTowerDefinition(id: string): TowerDefinition {
+    const definition = TOWERS_DATA.find((tower) => tower.id === id);
+    if (!definition) throw new Error(`Missing tower definition: ${id}`);
+    return definition;
+  }
+
   private scheduleWave(groups: readonly WaveEnemyGroup[]): void {
     this.spawnQueue.length = 0;
-
     for (const group of groups) {
       for (let index = 0; index < group.count; index += 1) {
         const laneIndex = group.laneIndex ?? this.random.int(this.paths.length);
@@ -217,85 +446,280 @@ export class GameSimulation {
         });
       }
     }
-
     this.spawnQueue.sort((a, b) => a.spawnTick - b.spawnTick || a.sequence - b.sequence);
+  }
+
+  private createEnemy(type: EnemyType, laneIndex: number, isEliteSpawn: boolean, distance: number): SimulationEnemy {
+    const archetype = ENEMY_ARCHETYPES[type];
+    const stats = getEnemyStatsForDifficulty(type, this.round, this.config.difficulty);
+    const isBossClass = Boolean(archetype.isBossClass);
+    const isElite = isEliteSpawn || (!isBossClass && this.round >= 81);
+    let hp = stats.hp;
+    let shield = stats.shield;
+    let speed = stats.speed;
+    if (isBossClass) {
+      hp = Math.round(hp * getBossHealthScalingMultiplier(this.round));
+      shield = Math.round(shield * (1 + this.round * 0.05));
+    } else {
+      hp = Math.round(hp * Math.pow(1.03, Math.max(0, this.round - 1)));
+      if (isElite) hp += 2500;
+    }
+    if (isElite && !isBossClass) speed = Math.round(speed * 1.6);
+    speed = Math.round(speed * getMovementSpeedMultiplier(this.round, isBossClass));
+    const point = pointAtDistance(this.paths[laneIndex], distance);
+    return {
+      id: `enemy-${this.nextEntityId++}`,
+      type,
+      name: archetype.name,
+      hp,
+      maxHp: hp,
+      shield,
+      maxShield: shield,
+      speed,
+      reward: Math.max(1, Math.round(stats.reward * getKillRewardMultiplier(this.round))),
+      radius: archetype.radius,
+      color: archetype.color,
+      secondaryColor: archetype.secondaryColor,
+      isBossClass,
+      isElite,
+      isCamo: Boolean(archetype.isCamo),
+      isLead: Boolean(archetype.isLead),
+      hasArmor: Boolean(archetype.hasArmor),
+      armorReduction: stats.armorReduction,
+      childCount: archetype.childCount ?? 0,
+      childType: archetype.childType,
+      laneIndex,
+      distance,
+      x: point.x,
+      y: point.y,
+      slowTimer: 0,
+      slowFactor: 1,
+      burnTimer: 0,
+      burnDps: 0,
+      stunTimer: 0,
+    };
   }
 
   private spawnDueEnemies(events: SimulationEvent[]): void {
     while (this.spawnQueue.length > 0 && this.spawnQueue[0].spawnTick <= this.tick) {
       const scheduled = this.spawnQueue.shift()!;
-      const archetype = ENEMY_ARCHETYPES[scheduled.type];
-      const stats = getEnemyStatsForDifficulty(
-        scheduled.type,
-        this.round,
-        this.config.difficulty,
-      );
-      const isBossClass = Boolean(archetype.isBossClass);
-      const isElite = scheduled.isElite || this.round >= 81;
-
-      let hp = stats.hp;
-      let shield = stats.shield;
-      let speed = stats.speed;
-
-      if (isBossClass) {
-        hp = Math.round(hp * getBossHealthScalingMultiplier(this.round));
-        shield = Math.round(shield * (1 + this.round * 0.05));
-      } else {
-        hp = Math.round(hp * Math.pow(1.03, Math.max(0, this.round - 1)));
-        if (isElite) hp += 2500;
-      }
-
-      if (isElite && !isBossClass) speed = Math.round(speed * 1.6);
-      speed = Math.round(speed * getMovementSpeedMultiplier(this.round, isBossClass));
-
-      const id = `enemy-${this.nextEntityId++}`;
-      const point = pointAtDistance(this.paths[scheduled.laneIndex], 0);
-      const enemy: SimulationEnemy = {
-        id,
-        type: archetype.type,
-        name: archetype.name,
-        hp,
-        maxHp: hp,
-        shield,
-        maxShield: shield,
-        speed,
-        reward: Math.max(1, Math.round(stats.reward * getKillRewardMultiplier(this.round))),
-        radius: archetype.radius,
-        isBossClass,
-        isElite,
-        laneIndex: scheduled.laneIndex,
-        distance: 0,
-        x: point.x,
-        y: point.y,
-      };
-
+      const enemy = this.createEnemy(scheduled.type, scheduled.laneIndex, scheduled.isElite, 0);
       this.enemies.push(enemy);
-      events.push({
-        type: "enemy-spawned",
-        enemyId: id,
-        enemyType: enemy.type,
-        laneIndex: enemy.laneIndex,
-      });
+      events.push({ type: "enemy-spawned", enemyId: enemy.id, enemyType: enemy.type, laneIndex: enemy.laneIndex });
+    }
+  }
+
+  private updateEnemyStatuses(events: SimulationEvent[]): void {
+    for (const enemy of [...this.enemies]) {
+      if (enemy.burnTimer > 0 && enemy.burnDps > 0) {
+        const damage = enemy.burnDps * DT;
+        this.damageEnemy(enemy.id, damage, "fire", "", events, false);
+      }
+      this.enemies = this.enemies.map((item) => item.id === enemy.id ? {
+        ...item,
+        slowTimer: Math.max(0, item.slowTimer - DT),
+        slowFactor: item.slowTimer <= DT ? 1 : item.slowFactor,
+        burnTimer: Math.max(0, item.burnTimer - DT),
+        burnDps: item.burnTimer <= DT ? 0 : item.burnDps,
+        stunTimer: Math.max(0, item.stunTimer - DT),
+      } : item);
+    }
+  }
+
+  private updateTowers(events: SimulationEvent[]): void {
+    for (const tower of this.towers) {
+      const definition = this.getTowerDefinition(tower.towerDefId);
+      if (definition.id === "gold_mine" || tower.damage <= 0 || tower.attackSpeed <= 0 || this.tick < tower.nextAttackTick) continue;
+      const target = this.findTarget(tower);
+      if (!target) continue;
+      const nextAttackTick = this.tick + Math.max(1, Math.ceil(SIMULATION_HZ / tower.attackSpeed));
+      this.towers = this.towers.map((item) => item.id === tower.id ? { ...item, nextAttackTick } : item);
+      if (definition.id === "frost_sorcerer") {
+        this.applyFrostPulse(tower, events);
+      } else if (tower.projectileSpeed <= 0 || definition.id === "laser_turret" || definition.id === "tesla_coil") {
+        this.damageEnemy(target.id, tower.damage, definition.damageType, tower.id, events, tower.leadPop, tower.slowAmount);
+        if (definition.id === "tesla_coil") this.applyChainDamage(tower, target, events);
+      } else {
+        this.createProjectile(tower, definition, target);
+      }
+    }
+  }
+
+  private findTarget(tower: SimulationTower): SimulationEnemy | undefined {
+    const candidates = this.enemies.filter((enemy) =>
+      (!enemy.isCamo || tower.camoDetection) &&
+      Math.hypot(enemy.x - tower.x, enemy.y - tower.y) <= tower.range
+    );
+    if (candidates.length === 0) return undefined;
+    switch (tower.targetPriority) {
+      case "last": return candidates.reduce((a, b) => b.distance < a.distance ? b : a);
+      case "strong": return candidates.reduce((a, b) => b.hp + b.shield > a.hp + a.shield ? b : a);
+      case "close": return candidates.reduce((a, b) => Math.hypot(b.x - tower.x, b.y - tower.y) < Math.hypot(a.x - tower.x, a.y - tower.y) ? b : a);
+      case "first":
+      default: return candidates.reduce((a, b) => b.distance > a.distance ? b : a);
+    }
+  }
+
+  private createProjectile(tower: SimulationTower, definition: TowerDefinition, target: SimulationEnemy): void {
+    const angle = Math.atan2(target.y - tower.y, target.x - tower.x);
+    const speed = Math.max(1, tower.projectileSpeed);
+    const id = `projectile-${this.nextEntityId++}`;
+    const projectile: SimulationProjectile = {
+      id,
+      sourceTowerId: tower.id,
+      targetEnemyId: target.id,
+      x: tower.x + Math.cos(angle) * (definition.size + 4),
+      y: tower.y + Math.sin(angle) * (definition.size + 4),
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      speed,
+      damage: tower.damage,
+      damageType: definition.damageType,
+      pierceRemaining: Math.max(1, Math.floor(tower.pierce)),
+      splashRadius: tower.splashRadius,
+      canHitCamo: tower.camoDetection,
+      canHitLead: tower.leadPop,
+      slowAmount: tower.slowAmount,
+      lifeTicks: 0,
+      maxLifeTicks: Math.max(1, Math.ceil((tower.range * 1.5 / speed) * SIMULATION_HZ)),
+    };
+    this.projectiles.push(projectile);
+  }
+
+  private updateProjectiles(events: SimulationEvent[]): void {
+    const remaining: SimulationProjectile[] = [];
+    for (const projectile of this.projectiles) {
+      const target = this.enemies.find((enemy) => enemy.id === projectile.targetEnemyId);
+      let vx = projectile.vx;
+      let vy = projectile.vy;
+      // Arcane projectiles track their marked target while it remains alive.
+      const source = this.towers.find((tower) => tower.id === projectile.sourceTowerId);
+      if (source?.towerDefId === "arcane_mage" && target) {
+        const angle = Math.atan2(target.y - projectile.y, target.x - projectile.x);
+        vx = Math.cos(angle) * projectile.speed;
+        vy = Math.sin(angle) * projectile.speed;
+      }
+      const x = projectile.x + vx * DT;
+      const y = projectile.y + vy * DT;
+      const lifeTicks = projectile.lifeTicks + 1;
+      const updated = { ...projectile, x, y, vx, vy, lifeTicks };
+      const hit = this.enemies.find((enemy) =>
+        (!enemy.isCamo || updated.canHitCamo) &&
+        (!updated.hitsDealt || true) &&
+        Math.hypot(enemy.x - x, enemy.y - y) <= enemy.radius + 5
+      );
+      if (hit) {
+        if (updated.splashRadius > 0) {
+          const victims = this.enemies.filter((enemy) => Math.hypot(enemy.x - hit.x, enemy.y - hit.y) <= updated.splashRadius);
+          for (const victim of victims) this.damageEnemy(victim.id, updated.damage, updated.damageType, updated.sourceTowerId, events, updated.canHitLead, updated.slowAmount);
+          remaining.length;
+        } else {
+          this.damageEnemy(hit.id, updated.damage, updated.damageType, updated.sourceTowerId, events, updated.canHitLead, updated.slowAmount);
+        }
+        if (updated.pierceRemaining > 1 && updated.splashRadius <= 0) {
+          remaining.push({ ...updated, targetEnemyId: "", pierceRemaining: updated.pierceRemaining - 1, maxLifeTicks: updated.maxLifeTicks });
+        }
+        continue;
+      }
+      if (lifeTicks < updated.maxLifeTicks && x > -80 && x < FIELD_WIDTH + 80 && y > -80 && y < FIELD_HEIGHT + 80) remaining.push(updated);
+    }
+    this.projectiles = remaining;
+  }
+
+  private applyFrostPulse(tower: SimulationTower, events: SimulationEvent[]): void {
+    const radius = Math.max(tower.splashRadius, 1);
+    const victims = this.enemies.filter((enemy) =>
+      (!enemy.isCamo || tower.camoDetection) && Math.hypot(enemy.x - tower.x, enemy.y - tower.y) <= tower.range
+    );
+    for (const enemy of victims) {
+      this.damageEnemy(enemy.id, tower.damage, "ice", tower.id, events, tower.leadPop, Math.max(tower.slowAmount, 0.25));
+      this.enemies = this.enemies.map((item) => item.id === enemy.id ? {
+        ...item,
+        slowTimer: Math.max(item.slowTimer, 1.5),
+        slowFactor: Math.min(item.slowFactor, 1 - Math.max(tower.slowAmount, 0.25)),
+      } : item);
+    }
+    void radius;
+  }
+
+  private applyChainDamage(tower: SimulationTower, primary: SimulationEnemy, events: SimulationEvent[]): void {
+    const hit = new Set([primary.id]);
+    let current = primary;
+    for (let jump = 0; jump < Math.max(0, Math.min(8, Math.floor(tower.pierce) - 1)); jump += 1) {
+      const next = this.enemies.find((enemy) => !hit.has(enemy.id) && Math.hypot(enemy.x - current.x, enemy.y - current.y) <= 140);
+      if (!next) break;
+      hit.add(next.id);
+      this.damageEnemy(next.id, Math.max(1, tower.damage - 1), "energy", tower.id, events, true, tower.slowAmount);
+      current = next;
+    }
+  }
+
+  private damageEnemy(
+    enemyId: string,
+    rawDamage: number,
+    damageType: DamageType,
+    sourceTowerId: string,
+    events: SimulationEvent[],
+    canHitLead: boolean,
+    slowAmount = 0,
+  ): number {
+    const enemy = this.enemies.find((item) => item.id === enemyId);
+    if (!enemy || rawDamage <= 0) return 0;
+    if (enemy.isLead && damageType === "physical" && !canHitLead) return 0;
+
+    let damage = rawDamage;
+    if (enemy.hasArmor && damageType === "physical") damage = Math.max(1, Math.round(damage * (1 - enemy.armorReduction)));
+    const shieldDamage = Math.min(enemy.shield, damage);
+    const shield = Math.max(0, enemy.shield - shieldDamage);
+    damage -= shieldDamage;
+    const hp = Math.max(0, enemy.hp - damage);
+    const actualDamage = shieldDamage + Math.min(enemy.hp, damage);
+    if (sourceTowerId && actualDamage > 0) {
+      this.towers = this.towers.map((tower) => tower.id === sourceTowerId ? {
+        ...tower,
+        totalDamage: tower.totalDamage + actualDamage,
+      } : tower);
+    }
+    this.enemies = this.enemies.map((item) => item.id === enemyId ? {
+      ...item,
+      shield,
+      hp,
+      slowTimer: slowAmount > 0 ? Math.max(item.slowTimer, 1.5) : item.slowTimer,
+      slowFactor: slowAmount > 0 ? Math.min(item.slowFactor, 1 - Math.min(0.9, slowAmount)) : item.slowFactor,
+    } : item);
+    if (hp <= 0) this.killEnemy(enemyId, sourceTowerId, events);
+    return actualDamage;
+  }
+
+  private killEnemy(enemyId: string, sourceTowerId: string, events: SimulationEvent[]): void {
+    const enemy = this.enemies.find((item) => item.id === enemyId);
+    if (!enemy) return;
+    this.enemies = this.enemies.filter((item) => item.id !== enemyId);
+    this.cash += enemy.reward;
+    if (sourceTowerId) {
+      this.towers = this.towers.map((tower) => tower.id === sourceTowerId ? { ...tower, totalKills: tower.totalKills + 1 } : tower);
+    }
+    events.push({ type: "enemy-killed", enemyId, enemyType: enemy.type, reward: enemy.reward, sourceTowerId });
+    if (enemy.childType && enemy.childCount > 0) {
+      for (let index = 0; index < enemy.childCount; index += 1) {
+        this.enemies.push(this.createEnemy(enemy.childType, enemy.laneIndex, enemy.isElite, Math.max(0, enemy.distance - index * 5)));
+      }
     }
   }
 
   private advanceEnemies(events: SimulationEvent[]): void {
     const survivors: SimulationEnemy[] = [];
-
     for (const enemy of this.enemies) {
+      if (enemy.stunTimer > 0) {
+        survivors.push(enemy);
+        continue;
+      }
       const path = this.paths[enemy.laneIndex];
-      const distance = enemy.distance + enemy.speed * FIXED_DELTA_SECONDS;
-
+      const distance = enemy.distance + enemy.speed * (enemy.slowTimer > 0 ? enemy.slowFactor : 1) * DT;
       if (distance >= path.totalLength) {
         const damage = enemy.isBossClass ? 25 : enemy.isElite ? 5 : 1;
         this.lives = Math.max(0, this.lives - damage);
-        events.push({
-          type: "enemy-leaked",
-          enemyId: enemy.id,
-          damage,
-          livesRemaining: this.lives,
-        });
-
+        events.push({ type: "enemy-leaked", enemyId: enemy.id, damage, livesRemaining: this.lives });
         if (this.lives === 0) {
           this.status = "defeat";
           this.waveActive = false;
@@ -305,23 +729,20 @@ export class GameSimulation {
         }
         continue;
       }
-
       const point = pointAtDistance(path, distance);
       survivors.push({ ...enemy, distance, x: point.x, y: point.y });
     }
-
     this.enemies = survivors;
   }
 
   private completeWaveIfClear(events: SimulationEvent[]): void {
     if (!this.waveActive || this.spawnQueue.length > 0 || this.enemies.length > 0) return;
-
     const completedRound = this.round;
-    const bonus = 100 + completedRound * 5;
+    const passiveIncome = this.towers.reduce((sum, tower) => sum + tower.passiveIncome + (tower.hasTier6 && tower.towerDefId === "gold_mine" ? 25000 : 0), 0);
+    const bonus = 100 + completedRound * 5 + passiveIncome;
     this.cash += bonus;
     this.waveActive = false;
     events.push({ type: "wave-completed", round: completedRound, bonus });
-
     if (completedRound >= DIFFICULTIES[this.config.difficulty].maxRounds) {
       this.status = "victory";
       events.push({ type: "game-over", result: "victory", round: completedRound });
