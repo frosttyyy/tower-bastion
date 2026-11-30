@@ -106,6 +106,45 @@ export interface SimulationProjectile {
   readonly maxLifeTicks: number;
 }
 
+export interface DamageResolution {
+  readonly hp: number;
+  readonly shield: number;
+  readonly damage: number;
+  readonly applied: boolean;
+}
+
+/** Pure damage calculation shared by live combat and focused regression tests. */
+export function resolveDamage(
+  enemy: Pick<SimulationEnemy, "hp" | "shield" | "isLead" | "hasArmor" | "armorReduction">,
+  rawDamage: number,
+  damageType: DamageType,
+  canHitLead: boolean,
+): DamageResolution {
+  if (!Number.isFinite(rawDamage) || rawDamage <= 0) {
+    return { hp: enemy.hp, shield: enemy.shield, damage: 0, applied: false };
+  }
+  if (enemy.isLead && damageType === "physical" && !canHitLead) {
+    return { hp: enemy.hp, shield: enemy.shield, damage: 0, applied: false };
+  }
+
+  let damage = rawDamage;
+  if (enemy.hasArmor && damageType === "physical") {
+    const reduction = Math.min(0.95, Math.max(0, enemy.armorReduction));
+    damage = Math.max(1, Math.round(damage * (1 - reduction)));
+  }
+
+  const shieldDamage = Math.min(enemy.shield, damage);
+  const shield = Math.max(0, enemy.shield - shieldDamage);
+  damage -= shieldDamage;
+  const hpDamage = Math.min(enemy.hp, damage);
+  return {
+    hp: Math.max(0, enemy.hp - hpDamage),
+    shield,
+    damage: shieldDamage + hpDamage,
+    applied: true,
+  };
+}
+
 interface ScheduledSpawn {
   readonly spawnTick: number;
   readonly sequence: number;
@@ -669,15 +708,9 @@ export class GameSimulation {
   ): number {
     const enemy = this.enemies.find((item) => item.id === enemyId);
     if (!enemy || rawDamage <= 0) return 0;
-    if (enemy.isLead && damageType === "physical" && !canHitLead) return 0;
-
-    let damage = rawDamage;
-    if (enemy.hasArmor && damageType === "physical") damage = Math.max(1, Math.round(damage * (1 - enemy.armorReduction)));
-    const shieldDamage = Math.min(enemy.shield, damage);
-    const shield = Math.max(0, enemy.shield - shieldDamage);
-    damage -= shieldDamage;
-    const hp = Math.max(0, enemy.hp - damage);
-    const actualDamage = shieldDamage + Math.min(enemy.hp, damage);
+    const resolution = resolveDamage(enemy, rawDamage, damageType, canHitLead);
+    if (!resolution.applied) return 0;
+    const { hp, shield, damage: actualDamage } = resolution;
     if (sourceTowerId && actualDamage > 0) {
       this.towers = this.towers.map((tower) => tower.id === sourceTowerId ? {
         ...tower,
