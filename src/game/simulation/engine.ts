@@ -67,6 +67,7 @@ export interface SimulationTower {
   readonly towerDefId: string;
   readonly x: number;
   readonly y: number;
+  readonly rotation: number;
   readonly targetPriority: TargetPriority;
   readonly tierPath1: number;
   readonly tierPath2: number;
@@ -171,6 +172,7 @@ export type SimulationEvent =
   | { readonly type: "tower-sold"; readonly towerId: string; readonly refund: number }
   | { readonly type: "tower-upgraded"; readonly towerId: string; readonly path: number; readonly tier: number; readonly cost: number }
   | { readonly type: "ability-used"; readonly towerId: string; readonly ability: "active" | "tier6"; readonly cashGranted: number }
+  | { readonly type: "damage-dealt"; readonly sourceTowerId: string; readonly amount: number }
   | { readonly type: "boss-phase-changed"; readonly enemyId: string; readonly phase: 2 | 3; readonly hpRatio: number }
   | { readonly type: "wave-completed"; readonly round: number; readonly bonus: number }
   | { readonly type: "game-over"; readonly result: "victory" | "defeat"; readonly round: number };
@@ -413,6 +415,7 @@ export class GameSimulation {
       towerDefId,
       x,
       y,
+      rotation: 0,
       targetPriority: "first",
       tierPath1: 0,
       tierPath2: 0,
@@ -554,23 +557,29 @@ export class GameSimulation {
     const tower = this.towers.find((item) => item.id === towerId);
     if (!tower) return this.reject("Tower not found");
     const definition = this.getTowerDefinition(tower.towerDefId);
-    const tiers = [tower.tierPath1, tower.tierPath2, tower.tierPath3];
-    const abilityTier = tiers.reduce((best, tier, index) => {
-      const upgrade = definition.paths[index].tiers[Math.max(0, tier - 1)];
-      return tier >= 4 && upgrade?.hasActiveAbility ? Math.max(best, tier) : best;
-    }, 0);
-    if (abilityTier < 4) return this.reject("This tower has no unlocked active ability");
+    let pathIndex = -1;
+    let abilityTier = 0;
+    for (let index = 0; index < 3; index += 1) {
+      const tier = [tower.tierPath1, tower.tierPath2, tower.tierPath3][index];
+      const path = definition.paths[index];
+      const candidateTier = tier >= 5 && path.tiers[4]?.hasActiveAbility ? 5 : tier >= 4 && path.tiers[3]?.hasActiveAbility ? 4 : 0;
+      if (candidateTier > abilityTier) {
+        abilityTier = candidateTier;
+        pathIndex = index;
+      }
+    }
+    if (abilityTier < 4 || pathIndex < 0) return this.reject("This tower has no unlocked active ability");
     if (this.tick < tower.abilityReadyTick) return this.reject("Active ability is recharging");
-    const pathIndex = tiers.findIndex((tier, index) => tier === abilityTier && definition.paths[index].tiers[tier - 1]?.hasActiveAbility);
     const abilityDef = definition.paths[pathIndex].tiers[abilityTier - 1];
     const cooldown = Math.max(1, abilityDef.abilityCooldown ?? 35);
+    const events: SimulationEvent[] = [];
     let cashGranted = 0;
 
     if (tower.towerDefId === "archer") {
-      for (const enemy of [...this.enemies]) this.damageEnemy(enemy.id, 400, "physical", tower.id, [], true);
+      for (const enemy of [...this.enemies]) this.damageEnemy(enemy.id, 400, "physical", tower.id, events, true);
     } else if (tower.towerDefId === "frost_sorcerer") {
       for (const enemy of [...this.enemies]) {
-        this.damageEnemy(enemy.id, 200, "ice", tower.id, [], true, 0.95);
+        this.damageEnemy(enemy.id, 200, "ice", tower.id, events, true, 0.95);
         this.enemies = this.enemies.map((item) => item.id === enemy.id ? { ...item, slowTimer: Math.max(item.slowTimer, 8), slowFactor: Math.min(item.slowFactor, 0.05) } : item);
       }
     } else if (tower.towerDefId === "flamethrower") {
@@ -579,11 +588,12 @@ export class GameSimulation {
       cashGranted = 8000;
       this.cash += cashGranted;
     } else {
-      for (const enemy of [...this.enemies]) this.damageEnemy(enemy.id, 500, "energy", tower.id, [], true);
+      for (const enemy of [...this.enemies]) this.damageEnemy(enemy.id, 500, "energy", tower.id, events, true);
     }
 
     this.towers = this.towers.map((item) => item.id === towerId ? { ...item, abilityReadyTick: this.tick + Math.ceil(cooldown * SIMULATION_HZ) } : item);
-    return this.accept([{ type: "ability-used", towerId, ability: "active", cashGranted }]);
+    events.push({ type: "ability-used", towerId, ability: "active", cashGranted });
+    return this.accept(events);
   }
 
   private triggerTier6Ability(towerId: string): CommandResult {
@@ -593,8 +603,9 @@ export class GameSimulation {
     if (this.tick < tower.tier6ReadyTick) return this.reject("Tier 6 ability is recharging");
     const definition = this.getTowerDefinition(tower.towerDefId);
     const cooldown = Math.max(1, definition.tier6.ultimateAbility.cooldown);
+    const events: SimulationEvent[] = [];
     for (const enemy of [...this.enemies]) {
-      this.damageEnemy(enemy.id, 15000, "energy", tower.id, [], true);
+      this.damageEnemy(enemy.id, 15000, "energy", tower.id, events, true);
       this.enemies = this.enemies.map((item) => item.id === enemy.id ? {
         ...item,
         shield: 0,
@@ -608,7 +619,8 @@ export class GameSimulation {
       this.cash += cashGranted;
     }
     this.towers = this.towers.map((item) => item.id === towerId ? { ...item, tier6ReadyTick: this.tick + Math.ceil(cooldown * SIMULATION_HZ) } : item);
-    return this.accept([{ type: "ability-used", towerId, ability: "tier6", cashGranted }]);
+    events.push({ type: "ability-used", towerId, ability: "tier6", cashGranted });
+    return this.accept(events);
   }
 
   private getTowerDefinition(id: string): TowerDefinition {
@@ -727,7 +739,8 @@ export class GameSimulation {
       const target = this.findTarget(combatTower);
       if (!target) continue;
       const nextAttackTick = this.tick + Math.max(1, Math.ceil(SIMULATION_HZ / combatTower.attackSpeed));
-      this.towers = this.towers.map((item) => item.id === tower.id ? { ...item, nextAttackTick } : item);
+      const rotation = Math.atan2(target.y - tower.y, target.x - tower.x);
+      this.towers = this.towers.map((item) => item.id === tower.id ? { ...item, nextAttackTick, rotation } : item);
       if (definition.id === "frost_sorcerer") {
         this.applyFrostPulse(combatTower, events);
       } else if (combatTower.projectileSpeed <= 0 || definition.id === "laser_turret" || definition.id === "tesla_coil") {
@@ -871,6 +884,7 @@ export class GameSimulation {
         ...tower,
         totalDamage: tower.totalDamage + actualDamage,
       } : tower);
+      events.push({ type: "damage-dealt", sourceTowerId, amount: actualDamage });
     }
     this.enemies = this.enemies.map((item) => item.id === enemyId ? {
       ...item,

@@ -411,3 +411,57 @@ test("tier 6 requires a tier 5 branch, sufficient tower XP, and available cash",
   assert.equal(upgraded.accepted, true);
   assert.equal(simulation.getSnapshot().towers[0].hasTier6, true);
 });
+
+
+test("active abilities are simulation commands with authoritative cooldowns", () => {
+  const difficulty = DIFFICULTIES.easy;
+  const simulation = new GameSimulation({
+    map: MAPS_DATA[0],
+    difficulty: difficulty.id,
+    startingCash: 60_000,
+    startingLives: difficulty.startingLives,
+    seed: 401,
+    towerXp: { archer: 100_000 },
+  });
+  assert.equal(simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 500, y: 200 }).accepted, true);
+  const towerId = simulation.getSnapshot().towers[0].id;
+  for (let tier = 0; tier < 5; tier += 1) {
+    assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 1 }).accepted, true);
+  }
+  simulation.dispatch({ type: "start-wave" });
+  simulation.advance(30);
+
+  const used = simulation.dispatch({ type: "trigger-active-ability", towerId });
+  assert.equal(used.accepted, true);
+  assert.ok(used.events.some((event) => event.type === "ability-used" && event.ability === "active"));
+  const cooldown = simulation.dispatch({ type: "trigger-active-ability", towerId });
+  assert.equal(cooldown.accepted, false);
+  assert.match(cooldown.reason, /recharging/);
+});
+
+test("Tier 6 ability requires mastery and enforces its own cooldown", () => {
+  const difficulty = DIFFICULTIES.easy;
+  const simulation = new GameSimulation({
+    map: MAPS_DATA[0],
+    difficulty: difficulty.id,
+    startingCash: 250_000,
+    startingLives: difficulty.startingLives,
+    seed: 402,
+    towerXp: { archer: 100_000 },
+  });
+  simulation.dispatch({ type: "place-tower", towerDefId: "archer", x: 500, y: 200 });
+  const towerId = simulation.getSnapshot().towers[0].id;
+  for (let tier = 0; tier < 5; tier += 1) {
+    assert.equal(simulation.dispatch({ type: "upgrade-tower", towerId, path: 0 }).accepted, true);
+  }
+  assert.equal(simulation.dispatch({ type: "upgrade-tier6", towerId }).accepted, true);
+  simulation.dispatch({ type: "start-wave" });
+  simulation.advance(30);
+
+  const used = simulation.dispatch({ type: "trigger-tier6-ability", towerId });
+  assert.equal(used.accepted, true);
+  assert.ok(used.events.some((event) => event.type === "ability-used" && event.ability === "tier6"));
+  const cooldown = simulation.dispatch({ type: "trigger-tier6-ability", towerId });
+  assert.equal(cooldown.accepted, false);
+  assert.match(cooldown.reason, /recharging/);
+});
