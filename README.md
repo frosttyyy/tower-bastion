@@ -44,12 +44,16 @@ npm run lint
 npm test
 npm run build
 npm run preview
+npm run smoke
+npm run check
 ```
 
 - `lint` runs the TypeScript compiler without emitting files.
 - `test` runs the headless simulation tests with Node's built-in test runner.
 - `build` creates the production site in `dist/`.
 - `preview` serves the production build locally.
+- `smoke` starts the production preview server and verifies that the HTML, JavaScript bundle, and stylesheet are served.
+- `check` runs type-checking, tests, production build, and the smoke test in sequence.
 
 The equivalent Bun commands are `bun run lint`, `bun test`, `bun run build`, and `bun run preview`.
 
