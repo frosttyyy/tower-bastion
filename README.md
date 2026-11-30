@@ -45,6 +45,7 @@ npm test
 npm run build
 npm run preview
 npm run smoke
+npm run balance -- --seeds 5 --rounds 10
 npm run check
 ```
 
@@ -53,9 +54,10 @@ npm run check
 - `build` creates the production site in `dist/`.
 - `preview` serves the production build locally.
 - `smoke` starts the production preview server and verifies that the HTML, JavaScript bundle, and stylesheet are served.
+- `balance` runs the production simulation headlessly across deterministic seeds and reports wave clears, leaks, damage, lives, and timeouts. It is a baseline runner, not an automated verdict that the game is balanced.
 - `check` runs type-checking, tests, production build, and the smoke test in sequence.
 
-The equivalent Bun commands are `bun run lint`, `bun test`, `bun run build`, and `bun run preview`.
+The equivalent Bun commands are `bun run lint`, `bun run test`, `bun run build`, `bun run preview`, `bun run smoke`, and `bun run balance -- --seeds 5 --rounds 10`.
 
 ## Basic controls
 
