@@ -1,338 +1,187 @@
-class SoundManager {
-  private ctx: AudioContext | null = null;
-  private sfxVolume: number = 0.65;
-  private isMuted: boolean = false;
+type Waveform = OscillatorType;
 
-  private initContext() {
-    if (!this.ctx && typeof window !== 'undefined') {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
-        this.ctx = new AudioCtx();
-      }
+class SoundManager {
+  private context: AudioContext | null = null;
+  private output: GainNode | null = null;
+  private volume = 0.58;
+  private muted = false;
+  private readonly activeVoices = new Set<OscillatorNode>();
+  private readonly lastPlayed = new Map<string, number>();
+  private readonly maxVoices = 18;
+
+  private ensureContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    if (!this.context) {
+      const AudioContextCtor = window.AudioContext ||
+        (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioContextCtor) return null;
+      this.context = new AudioContextCtor();
+      this.output = this.context.createGain();
+      this.output.gain.value = this.muted ? 0 : this.volume;
+      this.output.connect(this.context.destination);
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
-    }
+    if (this.context.state === 'suspended') void this.context.resume().catch(() => undefined);
+    return this.context;
   }
 
-  public setVolume(vol: number) {
-    this.sfxVolume = Math.max(0, Math.min(1, vol));
+  private updateOutput(): void {
+    if (!this.context || !this.output) return;
+    this.output.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.context.currentTime, 0.025);
+  }
+
+  private allowed(key: string, interval: number): boolean {
+    const context = this.ensureContext();
+    if (!context || this.muted || this.volume <= 0) return false;
+    const now = context.currentTime;
+    const previous = this.lastPlayed.get(key) ?? -Infinity;
+    if (now - previous < interval) return false;
+    this.lastPlayed.set(key, now);
+    return true;
+  }
+
+  private tone(
+    frequency: number,
+    endFrequency: number,
+    duration: number,
+    level: number,
+    waveform: Waveform = 'triangle',
+    delay = 0
+  ): void {
+    const context = this.context;
+    const output = this.output;
+    if (!context || !output) return;
+
+    while (this.activeVoices.size >= this.maxVoices) {
+      const oldest = this.activeVoices.values().next().value as OscillatorNode | undefined;
+      if (!oldest) break;
+      try {
+        oldest.stop(context.currentTime);
+      } catch {
+        this.activeVoices.delete(oldest);
+      }
+    }
+
+    const start = context.currentTime + delay;
+    const oscillator = context.createOscillator();
+    const envelope = context.createGain();
+    oscillator.type = waveform;
+    oscillator.frequency.setValueAtTime(Math.max(1, frequency), start);
+    oscillator.frequency.exponentialRampToValueAtTime(Math.max(1, endFrequency), start + duration);
+    envelope.gain.setValueAtTime(0.0001, start);
+    envelope.gain.exponentialRampToValueAtTime(Math.max(0.0002, level), start + Math.min(0.012, duration * 0.2));
+    envelope.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    oscillator.connect(envelope);
+    envelope.connect(output);
+    this.activeVoices.add(oscillator);
+    oscillator.onended = () => {
+      this.activeVoices.delete(oscillator);
+      oscillator.disconnect();
+      envelope.disconnect();
+    };
+    oscillator.start(start);
+    oscillator.stop(start + duration + 0.015);
+  }
+
+  private sequence(notes: number[], spacing: number, duration: number, level: number, waveform: Waveform = 'triangle'): void {
+    notes.forEach((note, index) => this.tone(note, note * 0.995, duration, level, waveform, index * spacing));
+  }
+
+  public setVolume(value: number): void {
+    this.volume = Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
+    this.updateOutput();
   }
 
   public getVolume(): number {
-    return this.sfxVolume;
+    return this.volume;
   }
 
-  public setMuted(muted: boolean) {
-    this.isMuted = muted;
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.updateOutput();
   }
 
   public getMuted(): boolean {
-    return this.isMuted;
+    return this.muted;
   }
 
   public toggleMute(): boolean {
-    this.isMuted = !this.isMuted;
-    return this.isMuted;
+    this.setMuted(!this.muted);
+    return this.muted;
   }
 
-  public playClick() {
-    if (this.isMuted) return;
-    this.initContext();
-    if (!this.ctx) return;
-
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(800, now);
-    osc.frequency.exponentialRampToValueAtTime(400, now + 0.04);
-
-    gain.gain.setValueAtTime(this.sfxVolume * 0.15, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
-
-    osc.connect(gain);
-    gain.connect(this.ctx.destination);
-
-    osc.start(now);
-    osc.stop(now + 0.05);
+  public playClick(): void {
+    if (!this.allowed('ui-click', 0.035)) return;
+    this.tone(760, 520, 0.045, 0.11, 'sine');
   }
 
-  public playShoot(type: string = 'physical') {
-    if (this.isMuted) return;
-    this.initContext();
-    if (!this.ctx) return;
-
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-
-    if (type === 'explosive') {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(120, now);
-      osc.frequency.exponentialRampToValueAtTime(40, now + 0.12);
-      gain.gain.setValueAtTime(this.sfxVolume * 0.35, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-    } else if (type === 'energy' || type === 'laser') {
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(900, now);
-      osc.frequency.exponentialRampToValueAtTime(300, now + 0.08);
-      gain.gain.setValueAtTime(this.sfxVolume * 0.18, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-    } else if (type === 'ice') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(1400, now);
-      osc.frequency.exponentialRampToValueAtTime(700, now + 0.09);
-      gain.gain.setValueAtTime(this.sfxVolume * 0.2, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-    } else if (type === 'fire') {
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(180, now);
-      osc.frequency.exponentialRampToValueAtTime(60, now + 0.1);
-      gain.gain.setValueAtTime(this.sfxVolume * 0.22, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
-    } else {
-      // standard arrow / shuriken
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(620, now);
-      osc.frequency.exponentialRampToValueAtTime(220, now + 0.06);
-      gain.gain.setValueAtTime(this.sfxVolume * 0.2, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+  public playShoot(type = 'physical'): void {
+    const profiles: Record<string, { start: number; end: number; duration: number; level: number; wave: Waveform }> = {
+      physical: { start: 540, end: 210, duration: 0.075, level: 0.12, wave: 'triangle' },
+      explosive: { start: 145, end: 48, duration: 0.16, level: 0.2, wave: 'triangle' },
+      energy: { start: 980, end: 310, duration: 0.09, level: 0.1, wave: 'sawtooth' },
+      laser: { start: 1150, end: 420, duration: 0.11, level: 0.085, wave: 'sawtooth' },
+      magic: { start: 690, end: 350, duration: 0.12, level: 0.105, wave: 'sine' },
+      ice: { start: 1500, end: 740, duration: 0.1, level: 0.095, wave: 'sine' },
+      fire: { start: 230, end: 72, duration: 0.12, level: 0.13, wave: 'sawtooth' },
+    };
+    const profile = profiles[type] ?? profiles.physical;
+    if (!this.allowed(`shot:${type}`, 0.045)) return;
+    this.tone(profile.start, profile.end, profile.duration, profile.level, profile.wave);
+    if (type === 'energy' || type === 'laser') {
+      this.tone(profile.start * 0.5, profile.end * 0.7, profile.duration * 0.8, profile.level * 0.35, 'sine');
     }
-
-    osc.connect(gain);
-    gain.connect(this.ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.15);
   }
 
-  public playPop() {
-    if (this.isMuted) return;
-    this.initContext();
-    if (!this.ctx) return;
-
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-
-    osc.type = 'sine';
-    const baseFreq = 500 + Math.random() * 250;
-    osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.8, now + 0.03);
-
-    gain.gain.setValueAtTime(this.sfxVolume * 0.15, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
-
-    osc.connect(gain);
-    gain.connect(this.ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.06);
+  public playPop(): void {
+    if (!this.allowed('enemy-pop', 0.035)) return;
+    const pitch = 430 + Math.random() * 150;
+    this.tone(pitch, pitch * 1.55, 0.055, 0.075, 'sine');
   }
 
-  public playExplosion() {
-    if (this.isMuted) return;
-    this.initContext();
-    if (!this.ctx) return;
-
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(90, now);
-    osc.frequency.exponentialRampToValueAtTime(25, now + 0.35);
-
-    gain.gain.setValueAtTime(this.sfxVolume * 0.45, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
-
-    osc.connect(gain);
-    gain.connect(this.ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.4);
+  public playExplosion(): void {
+    if (!this.allowed('explosion', 0.11)) return;
+    this.tone(105, 28, 0.38, 0.24, 'triangle');
+    this.tone(58, 34, 0.27, 0.12, 'sine', 0.018);
   }
 
-  public playCoin() {
-    if (this.isMuted) return;
-    this.initContext();
-    if (!this.ctx) return;
-
-    const now = this.ctx.currentTime;
-    const osc1 = this.ctx.createOscillator();
-    const osc2 = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-
-    osc1.type = 'sine';
-    osc2.type = 'triangle';
-
-    osc1.frequency.setValueAtTime(987.77, now); // B5
-    osc1.frequency.setValueAtTime(1318.51, now + 0.07); // E6
-
-    osc2.frequency.setValueAtTime(987.77 * 1.5, now);
-    osc2.frequency.setValueAtTime(1318.51 * 1.5, now + 0.07);
-
-    gain.gain.setValueAtTime(this.sfxVolume * 0.25, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-
-    osc1.connect(gain);
-    osc2.connect(gain);
-    gain.connect(this.ctx.destination);
-
-    osc1.start(now);
-    osc2.start(now);
-    osc1.stop(now + 0.25);
-    osc2.stop(now + 0.25);
+  public playCoin(): void {
+    if (!this.allowed('coin', 0.08)) return;
+    this.sequence([988, 1319], 0.065, 0.13, 0.11, 'sine');
   }
 
-  public playUpgrade() {
-    if (this.isMuted) return;
-    this.initContext();
-    if (!this.ctx) return;
-
-    const now = this.ctx.currentTime;
-    const notes = [523.25, 659.25, 783.99, 1046.5]; // C5, E5, G5, C6
-    notes.forEach((freq, idx) => {
-      if (!this.ctx) return;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      const start = now + idx * 0.06;
-
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, start);
-
-      gain.gain.setValueAtTime(this.sfxVolume * 0.2, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.15);
-
-      osc.connect(gain);
-      gain.connect(this.ctx.destination);
-
-      osc.start(start);
-      osc.stop(start + 0.16);
-    });
+  public playUpgrade(): void {
+    if (!this.allowed('upgrade', 0.08)) return;
+    this.sequence([523, 659, 784, 1047], 0.052, 0.13, 0.105);
   }
 
-  public playAbility() {
-    if (this.isMuted) return;
-    this.initContext();
-    if (!this.ctx) return;
-
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(220, now);
-    osc.frequency.exponentialRampToValueAtTime(880, now + 0.35);
-
-    gain.gain.setValueAtTime(this.sfxVolume * 0.35, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
-
-    osc.connect(gain);
-    gain.connect(this.ctx.destination);
-
-    osc.start(now);
-    osc.stop(now + 0.45);
+  public playAbility(): void {
+    if (!this.allowed('ability', 0.12)) return;
+    this.tone(180, 720, 0.34, 0.16, 'sawtooth');
+    this.tone(360, 920, 0.26, 0.07, 'sine', 0.035);
   }
 
-  public playBossSpawn() {
-    if (this.isMuted) return;
-    this.initContext();
-    if (!this.ctx) return;
-
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(75, now);
-    osc.frequency.linearRampToValueAtTime(55, now + 0.8);
-
-    gain.gain.setValueAtTime(this.sfxVolume * 0.5, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.2);
-
-    osc.connect(gain);
-    gain.connect(this.ctx.destination);
-
-    osc.start(now);
-    osc.stop(now + 1.3);
+  public playBossSpawn(): void {
+    if (!this.allowed('boss-spawn', 0.5)) return;
+    this.tone(82, 48, 0.95, 0.24, 'sawtooth');
+    this.tone(41, 28, 1.1, 0.2, 'sine', 0.06);
+    this.tone(164, 82, 0.65, 0.07, 'triangle', 0.18);
   }
 
-  public playImmunityClink() {
-    if (this.isMuted) return;
-    this.initContext();
-    if (!this.ctx) return;
-
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-
-    // High pitched metallic ping
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(1750, now);
-    osc.frequency.exponentialRampToValueAtTime(1200, now + 0.08);
-
-    gain.gain.setValueAtTime(this.sfxVolume * 0.45, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-
-    osc.connect(gain);
-    gain.connect(this.ctx.destination);
-
-    osc.start(now);
-    osc.stop(now + 0.1);
+  public playImmunityClink(): void {
+    if (!this.allowed('immunity', 0.06)) return;
+    this.tone(1780, 1240, 0.085, 0.12, 'triangle');
   }
 
-  public playVictory() {
-    if (this.isMuted) return;
-    this.initContext();
-    if (!this.ctx) return;
-
-    const notes = [440, 554.37, 659.25, 880]; // A major fanfare
-    const now = this.ctx.currentTime;
-    notes.forEach((freq, idx) => {
-      if (!this.ctx) return;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      const start = now + idx * 0.12;
-
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, start);
-
-      gain.gain.setValueAtTime(this.sfxVolume * 0.35, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + (idx === 3 ? 0.8 : 0.25));
-
-      osc.connect(gain);
-      gain.connect(this.ctx.destination);
-
-      osc.start(start);
-      osc.stop(start + (idx === 3 ? 0.9 : 0.3));
-    });
+  public playVictory(): void {
+    if (!this.allowed('victory', 1)) return;
+    this.sequence([440, 554, 659, 880], 0.13, 0.34, 0.14);
+    this.tone(440, 440, 0.72, 0.065, 'sine', 0.43);
   }
 
-  public playDefeat() {
-    if (this.isMuted) return;
-    this.initContext();
-    if (!this.ctx) return;
-
-    const notes = [440, 415.3, 392, 349.23];
-    const now = this.ctx.currentTime;
-    notes.forEach((freq, idx) => {
-      if (!this.ctx) return;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      const start = now + idx * 0.2;
-
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(freq, start);
-
-      gain.gain.setValueAtTime(this.sfxVolume * 0.3, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.35);
-
-      osc.connect(gain);
-      gain.connect(this.ctx.destination);
-
-      osc.start(start);
-      osc.stop(start + 0.4);
-    });
+  public playDefeat(): void {
+    if (!this.allowed('defeat', 1)) return;
+    this.sequence([440, 415, 392, 349], 0.19, 0.27, 0.11, 'triangle');
+    this.tone(174, 82, 0.72, 0.09, 'sine', 0.58);
   }
 }
 
