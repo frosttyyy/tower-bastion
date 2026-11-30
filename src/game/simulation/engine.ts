@@ -46,6 +46,9 @@ export interface SimulationEnemy {
   readonly isLead: boolean;
   readonly hasArmor: boolean;
   readonly armorReduction: number;
+  readonly resistances: Partial<Record<DamageType, number>>;
+  readonly stunResistance: number;
+  readonly bossPhase: 1 | 2 | 3;
   readonly childCount: number;
   readonly childType?: EnemyType;
   readonly laneIndex: number;
@@ -78,6 +81,7 @@ export interface SimulationTower {
   readonly camoDetection: boolean;
   readonly leadPop: boolean;
   readonly slowAmount: number;
+  readonly stunDuration: number;
   readonly passiveIncome: number;
   readonly totalCostInvested: number;
   readonly totalDamage: number;
@@ -102,6 +106,7 @@ export interface SimulationProjectile {
   readonly canHitCamo: boolean;
   readonly canHitLead: boolean;
   readonly slowAmount: number;
+  readonly stunDuration: number;
   readonly lifeTicks: number;
   readonly maxLifeTicks: number;
 }
@@ -115,7 +120,7 @@ export interface DamageResolution {
 
 /** Pure damage calculation shared by live combat and focused regression tests. */
 export function resolveDamage(
-  enemy: Pick<SimulationEnemy, "hp" | "shield" | "isLead" | "hasArmor" | "armorReduction">,
+  enemy: Pick<SimulationEnemy, "hp" | "shield" | "isLead" | "hasArmor" | "armorReduction" | "resistances">,
   rawDamage: number,
   damageType: DamageType,
   canHitLead: boolean,
@@ -132,6 +137,8 @@ export function resolveDamage(
     const reduction = Math.min(0.95, Math.max(0, enemy.armorReduction));
     damage = Math.max(1, Math.round(damage * (1 - reduction)));
   }
+  const resistance = Math.min(0.95, Math.max(0, enemy.resistances?.[damageType] ?? 0));
+  damage = Math.max(1, Math.round(damage * (1 - resistance)));
 
   const shieldDamage = Math.min(enemy.shield, damage);
   const shield = Math.max(0, enemy.shield - shieldDamage);
@@ -161,6 +168,7 @@ export type SimulationEvent =
   | { readonly type: "tower-placed"; readonly towerId: string; readonly towerDefId: string; readonly cost: number }
   | { readonly type: "tower-sold"; readonly towerId: string; readonly refund: number }
   | { readonly type: "tower-upgraded"; readonly towerId: string; readonly path: number; readonly tier: number; readonly cost: number }
+  | { readonly type: "boss-phase-changed"; readonly enemyId: string; readonly phase: 2 | 3; readonly hpRatio: number }
   | { readonly type: "wave-completed"; readonly round: number; readonly bonus: number }
   | { readonly type: "game-over"; readonly result: "victory" | "defeat"; readonly round: number };
 
@@ -205,6 +213,16 @@ export interface CommandResult {
 export interface AdvanceResult {
   readonly snapshot: SimulationSnapshot;
   readonly events: readonly SimulationEvent[];
+}
+
+export function getBossPhaseForHealth(hp: number, maxHp: number): 1 | 2 | 3 {
+  if (!(maxHp > 0) || !Number.isFinite(hp) || !Number.isFinite(maxHp)) return 1;
+  const ratio = Math.max(0, hp) / maxHp;
+  return ratio <= 0.33 ? 3 : ratio <= 0.66 ? 2 : 1;
+}
+
+function bossPhaseSpeedMultiplier(phase: 1 | 2 | 3): number {
+  return phase === 3 ? 1.3 : phase === 2 ? 1.15 : 1;
 }
 
 function scaledCost(base: number, multiplier: number, step = 5): number {
@@ -368,6 +386,7 @@ export class GameSimulation {
       camoDetection: Boolean(definition.canSeeCamo),
       leadPop: Boolean(definition.canPopLead),
       slowAmount: definition.damageType === "ice" ? 0.25 : 0,
+      stunDuration: 0,
       passiveIncome: 0,
       totalCostInvested: cost,
       totalDamage: 0,
@@ -434,6 +453,7 @@ export class GameSimulation {
       camoDetection: tower.camoDetection || Boolean(boosts.camoDetection),
       leadPop: tower.leadPop || Boolean(boosts.leadPop),
       slowAmount: Math.max(tower.slowAmount, boosts.slowAmount ?? 0),
+      stunDuration: Math.max(tower.stunDuration, boosts.stunDuration ?? 0),
       passiveIncome: tower.passiveIncome + (boosts.incomePerRound ?? 0),
       totalCostInvested: tower.totalCostInvested + cost,
     };
@@ -528,6 +548,9 @@ export class GameSimulation {
       isLead: Boolean(archetype.isLead),
       hasArmor: Boolean(archetype.hasArmor),
       armorReduction: stats.armorReduction,
+      resistances: archetype.resistances ?? {},
+      stunResistance: archetype.stunResistance ?? (isBossClass ? 0.65 : 0),
+      bossPhase: 1,
       childCount: archetype.childCount ?? 0,
       childType: archetype.childType,
       laneIndex,
@@ -555,7 +578,7 @@ export class GameSimulation {
     for (const enemy of [...this.enemies]) {
       if (enemy.burnTimer > 0 && enemy.burnDps > 0) {
         const damage = enemy.burnDps * DT;
-        this.damageEnemy(enemy.id, damage, "fire", "", events, false);
+        this.damageEnemy(enemy.id, damage, "fire", "", events, false, 0, 0, false);
       }
       this.enemies = this.enemies.map((item) => item.id === enemy.id ? {
         ...item,
@@ -623,6 +646,7 @@ export class GameSimulation {
       canHitCamo: tower.camoDetection,
       canHitLead: tower.leadPop,
       slowAmount: tower.slowAmount,
+      stunDuration: tower.stunDuration,
       lifeTicks: 0,
       maxLifeTicks: Math.max(1, Math.ceil((tower.range * 1.5 / speed) * SIMULATION_HZ)),
     };
@@ -656,10 +680,10 @@ export class GameSimulation {
       if (hit) {
         if (updated.splashRadius > 0) {
           const victims = this.enemies.filter((enemy) => Math.hypot(enemy.x - hit.x, enemy.y - hit.y) <= updated.splashRadius);
-          for (const victim of victims) this.damageEnemy(victim.id, updated.damage, updated.damageType, updated.sourceTowerId, events, updated.canHitLead, updated.slowAmount);
+          for (const victim of victims) this.damageEnemy(victim.id, updated.damage, updated.damageType, updated.sourceTowerId, events, updated.canHitLead, updated.slowAmount, updated.stunDuration);
           remaining.length;
         } else {
-          this.damageEnemy(hit.id, updated.damage, updated.damageType, updated.sourceTowerId, events, updated.canHitLead, updated.slowAmount);
+          this.damageEnemy(hit.id, updated.damage, updated.damageType, updated.sourceTowerId, events, updated.canHitLead, updated.slowAmount, updated.stunDuration);
         }
         if (updated.pierceRemaining > 1 && updated.splashRadius <= 0) {
           remaining.push({ ...updated, targetEnemyId: "", hitEnemyIds: [...updated.hitEnemyIds, hit.id], pierceRemaining: updated.pierceRemaining - 1 });
@@ -705,6 +729,8 @@ export class GameSimulation {
     events: SimulationEvent[],
     canHitLead: boolean,
     slowAmount = 0,
+    stunDuration = 0,
+    applyOnHitEffects = true,
   ): number {
     const enemy = this.enemies.find((item) => item.id === enemyId);
     if (!enemy || rawDamage <= 0) return 0;
@@ -723,7 +749,20 @@ export class GameSimulation {
       hp,
       slowTimer: slowAmount > 0 ? Math.max(item.slowTimer, 1.5) : item.slowTimer,
       slowFactor: slowAmount > 0 ? Math.min(item.slowFactor, 1 - Math.min(0.9, slowAmount)) : item.slowFactor,
+      burnTimer: applyOnHitEffects && damageType === "fire" ? Math.max(item.burnTimer, 3) : item.burnTimer,
+      burnDps: applyOnHitEffects && damageType === "fire" ? Math.max(item.burnDps, rawDamage * 0.5) : item.burnDps,
+      stunTimer: applyOnHitEffects && stunDuration > 0 ? Math.max(item.stunTimer, stunDuration * (1 - Math.min(0.95, item.stunResistance))) : item.stunTimer,
     } : item);
+    const damagedEnemy = this.enemies.find((item) => item.id === enemyId);
+    if (damagedEnemy && damagedEnemy.type === "boss" && damagedEnemy.hp > 0) {
+      const nextPhase = getBossPhaseForHealth(damagedEnemy.hp, damagedEnemy.maxHp);
+      if (nextPhase > damagedEnemy.bossPhase) {
+        const previousPhase = damagedEnemy.bossPhase;
+        const speed = damagedEnemy.speed / bossPhaseSpeedMultiplier(previousPhase) * bossPhaseSpeedMultiplier(nextPhase);
+        this.enemies = this.enemies.map((item) => item.id === enemyId ? { ...item, bossPhase: nextPhase, speed } : item);
+        events.push({ type: "boss-phase-changed", enemyId, phase: nextPhase, hpRatio: damagedEnemy.hp / damagedEnemy.maxHp });
+      }
+    }
     if (hp <= 0) this.killEnemy(enemyId, sourceTowerId, events);
     return actualDamage;
   }
